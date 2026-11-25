@@ -24,6 +24,9 @@ STATE = Path('/private/tmp/veyra-local-verification') / hashlib.sha256(str(ROOT)
 OUTPUT = ROOT / 'build/local-verification'
 PYTHON = '/usr/bin/python3'
 SELECTOR = re.compile(r'VeyraTests(?:/[A-Za-z_][A-Za-z0-9_]*){1,2}')
+RUN_NAME = re.compile(r'[0-9]{8}T[0-9]{6}Z-[0-9a-f]{8}')
+STAMP_NAME = re.compile(r'success-[0-9a-f]{16}\.json')
+RECENT_RUN_LIMIT = 3
 
 
 class VerificationInterrupted(BaseException):
@@ -49,13 +52,22 @@ def handle_interruptions():
 
 @contextmanager
 def finish_worker_cleanup():
-    # A first signal during timeout cleanup must not release the lock early either.
-    previous = {signum: signal.signal(signum, signal.SIG_IGN) for signum in (signal.SIGINT, signal.SIGTERM)}
+    pending = None
+
+    def defer(signum, frame):
+        nonlocal pending
+        if pending is None:
+            pending = signum
+
+    # Finish cleanup under the checkout lock, then deliver the first signal.
+    previous = {signum: signal.signal(signum, defer) for signum in (signal.SIGINT, signal.SIGTERM)}
     try:
         yield
     finally:
         for signum, handler in previous.items():
             signal.signal(signum, handler)
+        if pending is not None:
+            signal.raise_signal(pending)
 
 
 def arguments(argv=None):
@@ -140,11 +152,19 @@ def stamp_path(key):
     return STATE / ('success-' + hashlib.sha256(key.encode()).hexdigest()[:16] + '.json')
 
 
+def passed_result(output):
+    result = output / 'result.json'
+    try:
+        return not result.is_symlink() and json.loads(result.read_text())['status'] == 'passed'
+    except (OSError, ValueError, TypeError, KeyError):
+        return False
+
+
 def cached(path, expected, artifacts):
     try:
         record = json.loads(path.read_text())
         output = Path(record['output'])
-        if output.parent != OUTPUT or json.loads((output / 'result.json').read_text())['status'] != 'passed':
+        if output.parent != OUTPUT or output.is_symlink() or not passed_result(output):
             return None
         logs = list(output.glob('*.log'))
         if not logs or record['logs'] != tree_digest(logs):
@@ -155,6 +175,17 @@ def cached(path, expected, artifacts):
         return None
 
 
+def write_atomically(path, contents):
+    temporary = path.with_suffix('.tmp')
+    temporary.unlink(missing_ok=True)
+    try:
+        with temporary.open('x') as handle:
+            handle.write(contents)
+        temporary.replace(path)
+    finally:
+        temporary.unlink(missing_ok=True)
+
+
 def save_stamp(path, expected, artifacts, output):
     actual = artifact_digest(artifacts)
     if actual is None:
@@ -162,10 +193,47 @@ def save_stamp(path, expected, artifacts, output):
     logs = list(output.glob('*.log'))
     if not logs:
         raise RuntimeError('Expected verification logs are missing')
-    temporary = path.with_suffix('.tmp')
-    temporary.write_text(json.dumps({'fingerprint': expected, 'artifacts': actual, 'output': str(output),
-                                     'logs': tree_digest(logs)}, indent=2))
-    temporary.replace(path)
+    write_atomically(path, json.dumps({'fingerprint': expected, 'artifacts': actual, 'output': str(output),
+                                      'logs': tree_digest(logs)}, indent=2))
+
+
+def evidence_runs():
+    if OUTPUT.resolve() != OUTPUT:
+        raise RuntimeError('Verification evidence directory must not use a symbolic link')
+    if not OUTPUT.exists():
+        return []
+    return sorted((path for path in OUTPUT.iterdir()
+                   if RUN_NAME.fullmatch(path.name) and path.is_dir() and not path.is_symlink()), reverse=True)
+
+
+def prune_evidence(current):
+    runs = evidence_runs()
+    recent = [path for path in runs if path != current]
+    keep = {current, *recent[:RECENT_RUN_LIMIT - 1]}
+    full_test = stamp_path(json.dumps({'mode': 'test', 'only_testing': None}, sort_keys=True))
+    protected = {full_test, stamp_path('release-build')}
+    stamps = {}
+    for stamp in STATE.glob('success-*.json'):
+        if not STAMP_NAME.fullmatch(stamp.name) or stamp.is_symlink():
+            continue
+        try:
+            directory = Path(json.loads(stamp.read_text())['output'])
+        except (OSError, ValueError, TypeError, KeyError):
+            continue
+        if directory.parent != OUTPUT or not RUN_NAME.fullmatch(directory.name):
+            continue
+        if directory not in runs or not passed_result(directory):
+            stamp.unlink(missing_ok=True)
+            continue
+        stamps[stamp] = directory
+        if stamp in protected:
+            keep.add(directory)
+    for path in runs:
+        if path not in keep:
+            shutil.rmtree(path)
+    for stamp, directory in stamps.items():
+        if directory not in keep:
+            stamp.unlink(missing_ok=True)
 
 
 @contextmanager
@@ -176,11 +244,9 @@ def lock(directory=None):
         try:
             fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
-            raise RuntimeError('Another Veyra verification is running; this invocation did not run') from None
-        try:
-            yield
-        finally:
-            fcntl.flock(handle, fcntl.LOCK_UN)
+            raise RuntimeError('Another Veyra verification or worker is running; this invocation did not run') from None
+        # Close our copy on exit. A surviving worker owns the same open file description.
+        yield handle.fileno()
 
 
 def app(configuration):
@@ -210,10 +276,31 @@ def focus_host_app():
     return STATE / 'focus-host/Veyra Keyboard Fixture.app'
 
 
-def prepare_focus_host_app():
+def run_worker(command, timeout, lock_fd, *, check=False, env=None, stdout=None, stderr=None):
+    supervisor = [PYTHON, '-I', '-B', str(ROOT / 'scripts/verification_worker.py'), str(lock_fd), str(timeout), *command]
+    process = None
+    try:
+        with finish_worker_cleanup():
+            process = subprocess.Popen(supervisor, cwd=ROOT, env=env, stdout=stdout, stderr=stderr,
+                                       start_new_session=True, pass_fds=(lock_fd,))
+        code = process.wait()
+    except BaseException:
+        if process is not None:
+            with finish_worker_cleanup():
+                process.terminate()
+                process.wait()
+        raise
+    if check and code:
+        raise subprocess.CalledProcessError(code, command)
+    return code
+
+
+def prepare_focus_host_app(lock_fd):
     destination = focus_host_app()
+    if destination.exists():
+        shutil.rmtree(destination)
     destination.parent.mkdir(parents=True, exist_ok=True)
-    subprocess.run(['/usr/bin/ditto', str(app('Debug')), str(destination)], check=True, timeout=60)
+    run_worker(['/usr/bin/ditto', str(app('Debug')), str(destination)], 60, lock_fd, check=True)
     info = destination / 'Contents/Info.plist'
     data = plistlib.loads(info.read_bytes())
     data['CFBundleIdentifier'] += '.keyboard-focus-host'
@@ -223,13 +310,13 @@ def prepare_focus_host_app():
     info.write_bytes(plistlib.dumps(data))
     # A copied unsigned build retains the same linker-signed identity and CDHash
     # as the menu app. Bind this fixture's independent identity to its own copy.
-    bind_focus_host_identity(destination, data['CFBundleIdentifier'])
+    bind_focus_host_identity(destination, data['CFBundleIdentifier'], lock_fd)
 
 
-def bind_focus_host_identity(destination, identifier):
-    subprocess.run(['/usr/bin/codesign', '--force', '--sign', '-', '--identifier', identifier,
-                    '--timestamp=none', str(destination)], check=True, timeout=60)
-    subprocess.run(['/usr/bin/codesign', '--verify', '--strict', str(destination)], check=True, timeout=60)
+def bind_focus_host_identity(destination, identifier, lock_fd):
+    run_worker(['/usr/bin/codesign', '--force', '--sign', '-', '--identifier', identifier,
+                '--timestamp=none', str(destination)], 60, lock_fd, check=True)
+    run_worker(['/usr/bin/codesign', '--verify', '--strict', str(destination)], 60, lock_fd, check=True)
 
 
 def language(locale):
@@ -314,7 +401,7 @@ def preview_fixture(command):
     token = command[command.index('--preview-lease') + 1]
     uuid.UUID(token)
     directory.mkdir(parents=True, exist_ok=True)
-    (directory / 'active-lease').write_text(token)
+    write_atomically(directory / 'active-lease', token)
     executable = (Path(command[command.index('-a') + 1]) / 'Contents/MacOS/Veyra') if '-a' in command else binary('Debug')
     return directory, executable.resolve(), token
 
@@ -329,7 +416,7 @@ def executable_path(pid):
     return Path(os.fsdecode(buffer.value)).resolve()
 
 
-def stop_preview_fixture(directory, executable, token, opener=None):
+def stop_preview_fixture(directory, executable, token=None, opener=None):
     # Revoke before reading the receipt. A delayed LaunchServices instance writes
     # its receipt before checking this lease, so it cannot start UI after cleanup.
     (directory / 'active-lease').unlink(missing_ok=True)
@@ -337,6 +424,14 @@ def stop_preview_fixture(directory, executable, token, opener=None):
     if not receipt.exists():
         return
     data = json.loads(receipt.read_text())
+    recovering = token is None
+    if not isinstance(data, dict):
+        raise RuntimeError('Native fixture process receipt is invalid; refusing to signal it')
+    if recovering:
+        token = data.get('token')
+        if not isinstance(token, str):
+            raise RuntimeError('Native fixture process receipt has no token; refusing to signal it')
+        uuid.UUID(token)
     pid = data.get('pid')
     if type(pid) is not int or pid <= 1 or data.get('group') != pid or data.get('token') != token:
         raise RuntimeError('Native fixture process receipt is invalid; refusing to signal it')
@@ -354,7 +449,10 @@ def stop_preview_fixture(directory, executable, token, opener=None):
         group = os.getpgid(pid)
     except ProcessLookupError:
         return
-    if group != pid or executable_path(pid) != executable:
+    actual_executable = executable_path(pid)
+    if recovering and actual_executable is not None and actual_executable != executable:
+        return  # The old PID has been reused by a different process.
+    if group != pid or actual_executable != executable:
         raise RuntimeError('Native fixture process identity changed; refusing to signal it')
     # The focus host watches its lease and exits on revocation. Let this
     # cooperative shutdown finish before attempting an unnecessary kill.
@@ -378,10 +476,12 @@ def stop_preview_fixture(directory, executable, token, opener=None):
     # to our fixture, so degrade to those checks instead of stranding a live
     # menu-bar app (and masking the original failure with a cleanup exception).
     try:
-        arguments = subprocess.run(['/bin/ps', '-p', str(pid), '-o', 'args='],
+        arguments = subprocess.run(['/bin/ps', '-ww', '-p', str(pid), '-o', 'args='],
                                    capture_output=True, text=True, timeout=5).stdout
     except (OSError, subprocess.TimeoutExpired):
         arguments = None
+    if recovering and arguments is None:
+        raise RuntimeError('Unable to confirm abandoned preview process identity')
     if arguments is not None:
         words = arguments.split()
         if '--preview-lease' not in words or words[words.index('--preview-lease') + 1:][:1] != [token]:
@@ -392,6 +492,8 @@ def stop_preview_fixture(directory, executable, token, opener=None):
                 os.getpgid(pid)
             except ProcessLookupError:
                 return
+            if recovering and words:
+                return  # The PID was reused by a different invocation.
             raise RuntimeError('Native fixture launch token changed; refusing to signal it')
     try:
         os.killpg(pid, signal.SIGKILL)
@@ -407,8 +509,8 @@ def stop_preview_fixture(directory, executable, token, opener=None):
         time.sleep(0.02)
 
 
-def execute(name, command, timeout, output, env):
-    log = output / (name + '.log')
+def execute(name, command, timeout, output, env, *, lock_fd, log_directory=None):
+    log = (log_directory or output) / (name + '.log')
     print(f'RUN {name}: {log}', flush=True)
     fixture = preview_fixture(command)
     host_fixture = None
@@ -423,8 +525,9 @@ def execute(name, command, timeout, output, env):
                     '--stderr', str(output / (name + '.focus-host.stderr.log')),
                     '--args', '--preview-focus-host', str(directory / 'focus-host'), '--preview-lease', token]
                 host_fixture = preview_fixture(host_command)
-                host_process = subprocess.Popen(host_command, cwd=ROOT, env=env, stdout=handle, stderr=subprocess.STDOUT,
-                                                start_new_session=True)
+                with finish_worker_cleanup():
+                    host_process = subprocess.Popen(host_command, cwd=ROOT, env=env, stdout=handle, stderr=subprocess.STDOUT,
+                                                    start_new_session=True)
                 # Serialize LaunchServices activation. Starting both apps at once
                 # can leave neither active and isn't a valid background-open test.
                 deadline = time.monotonic() + 5
@@ -433,21 +536,26 @@ def execute(name, command, timeout, output, env):
                     if host_process.poll() is not None or time.monotonic() >= deadline:
                         raise RuntimeError('Keyboard focus host did not become active')
                     time.sleep(0.02)
-            process = subprocess.Popen(command, cwd=ROOT, env=env, stdout=handle, stderr=subprocess.STDOUT,
-                                       start_new_session=True)
-            try:
-                code = process.wait(timeout=timeout)
-            except BaseException as error:
-                # The opener and its LaunchServices app have different process groups.
-                with finish_worker_cleanup():
-                    try:
-                        os.killpg(process.pid, signal.SIGKILL)
-                    except ProcessLookupError:
-                        pass
-                    process.wait(timeout=5)
-                if isinstance(error, subprocess.TimeoutExpired):
-                    raise RuntimeError(f'{name} interrupted or exceeded {timeout}s; see {log}') from None
-                raise
+            if fixture:
+                # A GUI opener may wait for a lease to be revoked by the next run.
+                try:
+                    with finish_worker_cleanup():
+                        process = subprocess.Popen(command, cwd=ROOT, env=env, stdout=handle, stderr=subprocess.STDOUT,
+                                                   start_new_session=True)
+                    code = process.wait(timeout=timeout)
+                except BaseException as error:
+                    if process is not None:
+                        with finish_worker_cleanup():
+                            try:
+                                os.killpg(process.pid, signal.SIGKILL)
+                            except ProcessLookupError:
+                                pass
+                            process.wait(timeout=5)
+                    if isinstance(error, subprocess.TimeoutExpired):
+                        raise RuntimeError(f'{name} interrupted or exceeded {timeout}s; see {log}') from None
+                    raise
+            else:
+                code = run_worker(command, timeout, lock_fd, env=env, stdout=handle, stderr=subprocess.STDOUT)
         finally:
             if fixture:
                 with finish_worker_cleanup():
@@ -480,13 +588,90 @@ def execute(name, command, timeout, output, env):
     print(f'PASS {name}', flush=True)
 
 
-def unregister_local_apps():
-    # Keep the two fixed build caches, but remove their application-search entries.
-    # Never terminate an app or touch the installed copy here.
+def cleanup_local_apps(lock_fd, remove_debug=True):
+    # Remove temporary test/preview .app bundles so Spotlight never re-registers them,
+    # while retiring any Release cache registration without touching installed copies.
     with finish_worker_cleanup():
-        subprocess.run([PYTHON, '-I', '-B', str(ROOT / 'scripts/cleanup_app_copies.py'), 'unregister',
-                        str(app('Debug')), str(app('Release')), str(focus_host_app())],
-                       check=True, timeout=60)
+        if remove_debug:
+            run_worker([PYTHON, '-I', '-B', str(ROOT / 'scripts/cleanup_app_copies.py'), 'remove',
+                        str(app('Debug')), str(focus_host_app())], 60, lock_fd, check=True)
+        run_worker([PYTHON, '-I', '-B', str(ROOT / 'scripts/cleanup_app_copies.py'), 'unregister',
+                    str(app('Release'))], 60, lock_fd, check=True)
+
+
+def publish_preview(staging, evidence):
+    if staging.exists():
+        try:
+            shutil.copytree(staging, evidence, dirs_exist_ok=True,
+                            ignore=shutil.ignore_patterns('fixture-codex-home'))
+        finally:
+            shutil.rmtree(staging)
+
+
+def stop_staged_preview(staging):
+    locales = [path for path in (staging / 'en', staging / 'zh') if not path.is_symlink()]
+    fixtures = {marker.parent for locale in locales for pattern in ('active-lease', 'process.json')
+                for marker in locale.rglob(pattern)}
+    for fixture in sorted(fixtures, key=lambda path: len(path.parts), reverse=True):
+        if fixture.resolve() != fixture:
+            continue
+        if any((fixture / name).is_symlink() for name in ('active-lease', 'process.json')):
+            raise RuntimeError(f'Abandoned preview uses a symbolic link: {fixture}')
+        executable = (focus_host_app() / 'Contents/MacOS/Veyra'
+                      if fixture.name == 'focus-host' else binary('Debug'))
+        stop_preview_fixture(fixture, executable.resolve())
+
+
+def recover_preview_staging():
+    previews = STATE / 'previews'
+    if previews.resolve() != previews:
+        raise RuntimeError('Verification preview directory must not use a symbolic link')
+    if not previews.exists():
+        return
+    for staging in previews.iterdir():
+        if not RUN_NAME.fullmatch(staging.name) or staging.is_symlink() or not staging.is_dir():
+            continue
+        stop_staged_preview(staging)
+        shutil.rmtree(staging)
+        print(f'Removed abandoned preview staging: {staging}', flush=True)
+
+
+def recover_run_output():
+    recover_preview_staging()
+    tests = STATE / 'tests'
+    if tests.resolve() != tests:
+        raise RuntimeError('Verification test directory must not use a symbolic link')
+    if tests.exists():
+        for directory in tests.iterdir():
+            if RUN_NAME.fullmatch(directory.name) and directory.is_dir() and not directory.is_symlink():
+                shutil.rmtree(directory)
+    for directory in evidence_runs():
+        fixture_home = directory / 'fixture-codex-home'
+        if fixture_home.is_dir() and not fixture_home.is_symlink():
+            shutil.rmtree(fixture_home)
+        (directory / 'result.tmp').unlink(missing_ok=True)
+    for path in STATE.glob('success-*.tmp'):
+        if STAMP_NAME.fullmatch(path.with_suffix('.json').name):
+            path.unlink(missing_ok=True)
+
+
+@contextmanager
+def retire_run_output(options, runtime_output, output, fixture_home, lock_fd):
+    try:
+        yield
+    finally:
+        with finish_worker_cleanup():
+            try:
+                if runtime_output != output and runtime_output.exists():
+                    # Preserve the staged receipts if the fixture cannot be retired yet.
+                    stop_staged_preview(runtime_output)
+                    publish_preview(runtime_output, output)
+                elif options.mode == 'test' and fixture_home.exists():
+                    shutil.rmtree(fixture_home)
+            finally:
+                if options.mode in ('test', 'release-build', 'previews'):
+                    cleanup_local_apps(lock_fd, remove_debug=options.mode != 'release-build')
+            prune_evidence(output)
 
 
 def run(options):
@@ -500,124 +685,138 @@ def run(options):
             print('If no current Debug build exists: build.sh --unsigned --debug, then verify_configuration.py --app')
         print(json.dumps({'state': str(STATE), 'output': str(output), 'commands': [command for _, command, _ in plan]}, indent=2))
         return 0
-    with handle_interruptions(), lock():
+    if STATE.resolve() != STATE:
+        raise RuntimeError('Verification state directory must not use a symbolic link')
+    with handle_interruptions(), lock() as lock_fd:
+        if OUTPUT.resolve() != OUTPUT:
+            raise RuntimeError('Verification evidence directory must not use a symbolic link')
+        if runtime_output.resolve() != runtime_output:
+            raise RuntimeError('Verification working directory must not use a symbolic link')
+        with finish_worker_cleanup():
+            if options.mode in ('test', 'previews'):
+                # Authorize recovery of incomplete bundles at our two fixed scratch paths.
+                write_atomically(STATE / 'manages-scratch-apps', '')
+            recover_run_output()
         env = environment()
         source = source_digest()
         toolchain = toolchain_digest(env)
-        debug_fingerprint = fingerprint(source, toolchain, 'debug-build')
         release_fingerprint = fingerprint(source, toolchain, 'release-build')
         scope = vars(options).copy()
         scope.pop('force', None)
         scope.pop('dry_run', None)
         expected = fingerprint(source, toolchain, scope)
         stamp = stamp_path(json.dumps(scope, sort_keys=True))
-        artifacts = ([app('Debug'), STATE / 'debug/Build/Products/Debug/VeyraTests.xctest'] if options.mode == 'test'
+        artifacts = ([STATE / 'debug/Build/Products/Debug/VeyraTests.xctest'] if options.mode == 'test'
                      else [app('Release')] if options.mode == 'release-build' else [])
         if options.mode == 'previews':
-            # Store the output tree and the actual rendered binary as preview evidence.
+            # Store the output tree as preview evidence; temporary .app bundles are deleted on exit.
             try:
                 previous = json.loads(stamp.read_text())
                 locales = ('en', 'zh') if options.language == 'both' else (options.language,)
-                artifacts = [app('Debug')] + [Path(previous['output']) / locale for locale in (locales[:1] if options.native_only else locales)]
+                artifacts = [Path(previous['output']) / locale for locale in (locales[:1] if options.native_only else locales)]
             except (OSError, ValueError, KeyError, TypeError):
                 artifacts = []
         if options.mode in ('test', 'release-build', 'previews') and not options.force and artifacts:
             record = cached(stamp, expected, artifacts)
             if record:
-                unregister_local_apps()
+                cleanup_local_apps(lock_fd, remove_debug=options.mode != 'release-build')
+                prune_evidence(Path(record['output']))
                 print(f'SKIP unchanged {options.mode}: reusing successful evidence at {record["output"]}; use --force to rerun')
                 return 0
         if options.mode == 'launch' and not cached(stamp_path('release-build'), release_fingerprint, [app('Release')]):
             raise RuntimeError('Run release-build first; launch requires a current verified Release app')
         output.mkdir(parents=True)
-        if runtime_output != output:
-            runtime_output.mkdir(parents=True)
-        if options.mode in ('test', 'previews'):
-            env['CODEX_HOME'] = str(runtime_output / 'fixture-codex-home')
-            Path(env['CODEX_HOME']).mkdir()
-        elif options.mode == 'launch' and 'CODEX_HOME' in os.environ:
-            # Preserve the user's explicit home without forwarding other account variables.
-            env['CODEX_HOME'] = os.environ['CODEX_HOME']
         env['VEYRA_DERIVED_DATA_PATH'] = str(STATE / ('release' if options.mode == 'release-build' else 'debug'))
-        stamp.unlink(missing_ok=True)
-        result = {'scope': scope, 'fingerprint': expected, 'status': 'running'}
-        rebuilt_debug = False
+        result = {'scope': scope, 'fingerprint': expected, 'status': 'failed'}
+        written_stamps = []
+        fixture_home = (STATE / 'tests' / output.name if options.mode == 'test'
+                        else runtime_output / 'fixture-codex-home')
+        result_file = output / 'result.json'
         try:
-            if options.mode == 'previews' and not cached(stamp_path('debug-build'), debug_fingerprint, [app('Debug')]):
-                execute('debug-build', ['/bin/zsh', '-f', str(ROOT / 'scripts/build.sh'), '--unsigned', '--debug'], 900, output, env)
-                execute('debug-configuration', [PYTHON, '-I', '-B', str(ROOT / 'scripts/verify_configuration.py'), '--app', str(binary('Debug'))], 60, output, env)
-                rebuilt_debug = True
-            if options.mode == 'previews' and options.target == 'menu':
-                prepare_focus_host_app()
-            for name, command, timeout in plan:
-                execute(name, command, timeout, runtime_output, env)
-            if runtime_output != output:
-                shutil.copytree(runtime_output, output, dirs_exist_ok=True)
-            if source_digest() != source or toolchain_digest(environment()) != toolchain:
-                raise RuntimeError('Inputs changed during verification; result is inconclusive and will not be reused')
-            if options.mode == 'previews':
-                locales = ('en', 'zh') if options.language == 'both' else (options.language,)
-                artifacts = [app('Debug')] + [output / locale for locale in (locales[:1] if options.native_only else locales)]
-                for locale in (() if options.native_only else locales):
-                    layouts = json.loads((output / locale / 'layouts.json').read_text())
-                    if not layouts or not list((output / locale).glob('*.png')):
-                        raise RuntimeError(f'Preview evidence is missing for {locale}')
-                    if options.target == 'settings':
-                        settings = validate_preview_versions(output / locale)
-                        required = {'single-page-settings', 'settings-overflow-scroll', 'return-commit',
-                                    'focus-loss-commit', 'close-and-reopen', 'shortcut-recording'}
-                        if not required.issubset(settings.get('passed', [])):
-                            raise RuntimeError(f'Native single-page settings evidence is missing for {locale}')
-                if options.target == 'menu':
-                    for style in ('light', 'dark', 'light-increased', 'dark-increased', 'light-opaque', 'dark-opaque'):
-                        records = json.loads((output / locales[0] / ('native-' + style) / 'menu-check.json').read_text())
-                        expected_appearance = {
-                            'light': 'NSAppearanceNameAqua', 'dark': 'NSAppearanceNameDarkAqua',
-                            'light-increased': 'NSAppearanceNameAccessibilityAqua',
-                            'dark-increased': 'NSAppearanceNameAccessibilityDarkAqua',
-                        }[style.removesuffix('-opaque')]
-                        base_appearance = 'NSAppearanceNameDarkAqua' if style.startswith('dark') else 'NSAppearanceNameAqua'
-                        if not any(row.get('position') == 'appearance'
-                                   and row.get('requestedAppearance') == expected_appearance
-                                   and row.get('resolvedAppearance') in {expected_appearance, base_appearance}
-                                   and row.get('effectiveAppearance') == row.get('resolvedAppearance')
-                                   and row.get('increasedContrast') is style.endswith('-increased')
-                                   and row.get('reduceTransparency') is style.endswith('-opaque') for row in records):
-                            raise RuntimeError(f'Native menu appearance evidence is missing or incorrect for {style}')
-                        if not any(row.get('toggleAndEscapePassed') is True and row.get('appWasActive') is True
-                                   and row.get('windowWasKey') is True and row.get('openedFromBackground') is True
-                                   and row.get('previousApplicationRestored') is True for row in records):
-                            raise RuntimeError(f'Native menu interaction evidence is missing for {style}')
-                        if not any(row.get('position') == 'tasks-only'
-                                and row.get('quotaHidden') is True
-                                and row.get('escapePassed') is True and row.get('appWasActive') is True
-                                and row.get('windowWasKey') is True and row.get('openedFromBackground') is True
-                                and row.get('previousApplicationRestored') is True for row in records):
-                            raise RuntimeError(f'Native task-only interaction evidence is missing for {style}')
-                        if not any(valid_api_cost_scroll(row) for row in records):
-                            raise RuntimeError(f'Native API cost scroll evidence is missing or incorrect for {style}')
-            if options.mode == 'test' or rebuilt_debug:
-                save_stamp(stamp_path('debug-build'), debug_fingerprint, [app('Debug')], output)
-            if options.mode == 'release-build':
-                save_stamp(stamp_path('release-build'), release_fingerprint, [app('Release')], output)
-            if options.mode in ('test', 'release-build', 'previews'):
-                save_stamp(stamp, expected, artifacts, output)
-            result['status'] = 'passed'
-        except BaseException:
-            result['status'] = 'failed'
-            raise
-        finally:
-            try:
-                if options.mode in ('test', 'release-build', 'previews'):
-                    unregister_local_apps()
-            except BaseException:
-                result['status'] = 'failed'
+            with retire_run_output(options, runtime_output, output, fixture_home, lock_fd):
                 stamp.unlink(missing_ok=True)
-                raise
-            finally:
-                if runtime_output != output and result['status'] != 'passed':
-                    shutil.copytree(runtime_output, output, dirs_exist_ok=True)
-                (output / 'result.json').write_text(json.dumps(result, indent=2))
+                if runtime_output != output:
+                    runtime_output.mkdir(parents=True)
+                if options.mode in ('test', 'previews'):
+                    fixture_home.mkdir(parents=True)
+                    env['CODEX_HOME'] = str(fixture_home)
+                    if options.mode == 'test':
+                        env['VEYRA_DIAGNOSTICS_ROOT'] = str(fixture_home)
+                elif options.mode == 'launch' and 'CODEX_HOME' in os.environ:
+                    # Preserve the user's explicit home without forwarding other account variables.
+                    env['CODEX_HOME'] = os.environ['CODEX_HOME']
+                if options.mode == 'previews':
+                    execute('debug-build', ['/bin/zsh', '-f', str(ROOT / 'scripts/build.sh'), '--unsigned', '--debug'],
+                            900, output, env, lock_fd=lock_fd)
+                    execute('debug-configuration', [PYTHON, '-I', '-B', str(ROOT / 'scripts/verify_configuration.py'),
+                                                    '--app', str(binary('Debug'))], 60, output, env, lock_fd=lock_fd)
+                if options.mode == 'previews' and options.target == 'menu':
+                    prepare_focus_host_app(lock_fd)
+                for name, command, timeout in plan:
+                    execute(name, command, timeout, runtime_output, env, lock_fd=lock_fd, log_directory=output)
+                if runtime_output != output:
+                    with finish_worker_cleanup():
+                        publish_preview(runtime_output, output)
+                if source_digest() != source or toolchain_digest(environment()) != toolchain:
+                    raise RuntimeError('Inputs changed during verification; result is inconclusive and will not be reused')
+                if options.mode == 'previews':
+                    locales = ('en', 'zh') if options.language == 'both' else (options.language,)
+                    artifacts = [output / locale for locale in (locales[:1] if options.native_only else locales)]
+                    for locale in (() if options.native_only else locales):
+                        layouts = json.loads((output / locale / 'layouts.json').read_text())
+                        if not layouts or not list((output / locale).glob('*.png')):
+                            raise RuntimeError(f'Preview evidence is missing for {locale}')
+                        if options.target == 'settings':
+                            settings = validate_preview_versions(output / locale)
+                            required = {'single-page-settings', 'settings-overflow-scroll', 'return-commit',
+                                        'focus-loss-commit', 'close-and-reopen', 'shortcut-recording'}
+                            if not required.issubset(settings.get('passed', [])):
+                                raise RuntimeError(f'Native single-page settings evidence is missing for {locale}')
+                    if options.target == 'menu':
+                        for style in ('light', 'dark', 'light-increased', 'dark-increased', 'light-opaque', 'dark-opaque'):
+                            records = json.loads((output / locales[0] / ('native-' + style) / 'menu-check.json').read_text())
+                            expected_appearance = {
+                                'light': 'NSAppearanceNameAqua', 'dark': 'NSAppearanceNameDarkAqua',
+                                'light-increased': 'NSAppearanceNameAccessibilityAqua',
+                                'dark-increased': 'NSAppearanceNameAccessibilityDarkAqua',
+                            }[style.removesuffix('-opaque')]
+                            base_appearance = 'NSAppearanceNameDarkAqua' if style.startswith('dark') else 'NSAppearanceNameAqua'
+                            if not any(row.get('position') == 'appearance'
+                                       and row.get('requestedAppearance') == expected_appearance
+                                       and row.get('resolvedAppearance') in {expected_appearance, base_appearance}
+                                       and row.get('effectiveAppearance') == row.get('resolvedAppearance')
+                                       and row.get('increasedContrast') is style.endswith('-increased')
+                                       and row.get('reduceTransparency') is style.endswith('-opaque') for row in records):
+                                raise RuntimeError(f'Native menu appearance evidence is missing or incorrect for {style}')
+                            if not any(row.get('toggleAndEscapePassed') is True and row.get('appWasActive') is True
+                                       and row.get('windowWasKey') is True and row.get('openedFromBackground') is True
+                                       and row.get('previousApplicationRestored') is True for row in records):
+                                raise RuntimeError(f'Native menu interaction evidence is missing for {style}')
+                            if not any(row.get('position') == 'tasks-only'
+                                    and row.get('quotaHidden') is True
+                                    and row.get('escapePassed') is True and row.get('appWasActive') is True
+                                    and row.get('windowWasKey') is True and row.get('openedFromBackground') is True
+                                    and row.get('previousApplicationRestored') is True for row in records):
+                                raise RuntimeError(f'Native task-only interaction evidence is missing for {style}')
+                            if not any(valid_api_cost_scroll(row) for row in records):
+                                raise RuntimeError(f'Native API cost scroll evidence is missing or incorrect for {style}')
+            with finish_worker_cleanup():
+                if options.mode == 'release-build':
+                    release_stamp = stamp_path('release-build')
+                    save_stamp(release_stamp, release_fingerprint, [app('Release')], output)
+                    written_stamps.append(release_stamp)
+                if options.mode in ('test', 'release-build', 'previews'):
+                    save_stamp(stamp, expected, artifacts, output)
+                result['status'] = 'passed'
+                # Readers require this atomic commit marker as well as a success stamp.
+                write_atomically(result_file, json.dumps(result, indent=2))
+        except BaseException:
+            with finish_worker_cleanup():
+                for invalid in [stamp, *written_stamps]:
+                    invalid.unlink(missing_ok=True)
+                result['status'] = 'failed'
+                write_atomically(result_file, json.dumps(result, indent=2))
+            raise
         print(f'PASS {options.mode}: {output}')
     return 0
 

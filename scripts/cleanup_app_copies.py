@@ -14,6 +14,7 @@ import shutil
 import subprocess
 import sys
 import uuid
+from xml.parsers.expat import ExpatError
 
 ROOT = Path(__file__).resolve().parent.parent
 LSREGISTER = '/System/Library/Frameworks/CoreServices.framework/Frameworks/LaunchServices.framework/Support/lsregister'
@@ -34,9 +35,15 @@ def archive(path):
 
 def bundle_identity(path):
     try:
-        return plistlib.loads((path / 'Contents/Info.plist').read_bytes()).get('CFBundleIdentifier')
+        info = plistlib.loads((path / 'Contents/Info.plist').read_bytes())
     except FileNotFoundError:
         return None
+    if not isinstance(info, dict):
+        raise plistlib.InvalidFileException()
+    identity = info.get('CFBundleIdentifier')
+    if identity is not None and not isinstance(identity, str):
+        raise plistlib.InvalidFileException()
+    return identity
 
 
 def registered_apps():
@@ -69,6 +76,24 @@ def state_directory(path):
     return None
 
 
+def owned_scratch_bundle(path):
+    state = state_directory(path)
+    if state is None or path.relative_to(state).as_posix() not in {
+            'debug/Build/Products/Debug/Veyra.app', 'focus-host/Veyra Keyboard Fixture.app'}:
+        return False
+    marker = state / 'manages-scratch-apps'
+    return not marker.is_symlink() and marker.is_file() and marker.stat().st_uid == os.geteuid()
+
+
+def disposable_identity(path, owned):
+    try:
+        return bundle_identity(path)
+    except (plistlib.InvalidFileException, ExpatError):
+        if not owned:
+            raise
+        return None
+
+
 def disposable(path):
     if path.name not in NAMES or installed(path) or archive(path):
         return False
@@ -95,12 +120,17 @@ def disposable(path):
     return False
 
 
-def running_executables():
+def active_executables():
     result = subprocess.run(['/bin/ps', '-axo', 'comm='], capture_output=True, text=True, check=True, timeout=10)
-    # Refuse a destructive sweep while Xcode is producing bundles.
-    if any(Path(line.strip()).name == 'xcodebuild' for line in result.stdout.splitlines()):
-        raise RuntimeError('xcodebuild is running; retry cleanup after builds finish')
     return [Path(line.strip()) for line in result.stdout.splitlines() if line.strip().startswith('/')]
+
+
+def running_executables():
+    executables = active_executables()
+    # Refuse a destructive sweep while Xcode is producing bundles.
+    if any(executable.name == 'xcodebuild' for executable in executables):
+        raise RuntimeError('xcodebuild is running; retry cleanup after builds finish')
+    return executables
 
 
 def unregister(path):
@@ -130,6 +160,33 @@ def unregister_bundles(paths, include_archives=False):
                 registered = registered_apps()
             if path in registered:
                 unregister(path)
+
+
+def remove_bundles(paths):
+    targets = {Path(path).absolute() for path in paths}
+    registered = None
+    processes = None
+    for path in sorted(targets):
+        if installed(path) or archive(path) or path.is_symlink() or path != path.resolve():
+            continue
+        owned = owned_scratch_bundle(path)
+        identity = disposable_identity(path, owned)
+        if identity in IDENTIFIERS:
+            unregister(path)
+        elif identity is None:
+            if registered is None:
+                registered = registered_apps()
+            if path in registered:
+                unregister(path)
+        if not path.exists() or not disposable(path):
+            continue
+        if identity not in IDENTIFIERS and (identity is not None or not (owned or path in registered)):
+            continue
+        if processes is None:
+            processes = active_executables()
+        if any(executable.is_relative_to(path) for executable in processes):
+            continue
+        shutil.rmtree(path)
 
 
 @contextmanager
@@ -190,10 +247,9 @@ def cleanup(apply=False):
             elif archive(path):
                 action = 'unregister-archive' if path in registered else 'keep-archive'
             elif disposable(path):
-                identity = bundle_identity(path)
-                # An interrupted build may leave an empty bundle. Only its exact,
-                # previously registered Veyra identity can authorize deleting it.
-                if identity in IDENTIFIERS or (identity is None and path in registered):
+                owned = owned_scratch_bundle(path)
+                identity = disposable_identity(path, owned)
+                if identity in IDENTIFIERS or (identity is None and (owned or path in registered)):
                     action = 'remove-bundle'
             row = {'path': str(path), 'action': action}
             actions.append(row)
@@ -205,7 +261,8 @@ def cleanup(apply=False):
                     unregister(path)
                 elif action == 'remove-bundle':
                     # Unregister while the bundle still exists, then remove only this bundle.
-                    unregister(path)
+                    if identity in IDENTIFIERS or path in registered:
+                        unregister(path)
                     shutil.rmtree(path)
                 row['applied'] = True
                 report.write_text(json.dumps(actions, indent=2) + '\n')
@@ -222,10 +279,14 @@ def main():
     retire = modes.add_parser('unregister', allow_abbrev=False)
     retire.add_argument('--archives', action='store_true', help='Also retire Veyra archive registrations, retaining files')
     retire.add_argument('paths', nargs='+')
+    remove = modes.add_parser('remove', allow_abbrev=False)
+    remove.add_argument('paths', nargs='+')
     options = parser.parse_args()
     try:
         if options.mode == 'unregister':
             unregister_bundles(options.paths, options.archives)
+        elif options.mode == 'remove':
+            remove_bundles(options.paths)
         else:
             if options.apply:
                 (ROOT / 'build').mkdir(parents=True, exist_ok=True)

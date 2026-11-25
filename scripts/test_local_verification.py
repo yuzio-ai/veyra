@@ -7,6 +7,7 @@ import os
 import plistlib
 from pathlib import Path
 import signal
+import shutil
 import subprocess
 import sys
 import tempfile
@@ -27,26 +28,22 @@ from unittest.mock import Mock, patch
 source,directory,mode=sys.argv[1:]
 spec=importlib.util.spec_from_file_location('verify',source)
 verify=importlib.util.module_from_spec(spec);spec.loader.exec_module(verify)
-root=Path(directory);verify.ROOT=root/'repo';verify.ROOT.mkdir()
+root=Path(directory).resolve()
 verify.STATE=root/'state';verify.OUTPUT=root/'output'
 worker='import os,signal,time;signal.signal(signal.SIGTERM,signal.SIG_IGN);print("WORKER "+str(os.getpid()),flush=True);time.sleep(30)'
 verify.source_digest=lambda:'fixture-source'
 verify.toolchain_digest=lambda env:'fixture-toolchain'
-verify.unregister_local_apps=lambda:(root/'retired').touch()
+def cleanup(*args, **kwargs):
+    (root/'reaping').touch()
+    deadline=time.monotonic()+5
+    while not (root/'release').exists():
+        if time.monotonic()>deadline: raise RuntimeError('Controller did not release cleanup')
+        time.sleep(0.01)
+    (root/'retired').touch()
+verify.cleanup_local_apps=cleanup
 verify.commands=lambda options,output:[('worker',[sys.executable,'-I','-B','-c',worker],0.5 if mode=='timeout' else 30)]
-original=verify.subprocess.Popen
-class ObservedProcess(original):
-    def wait(self,timeout=None):
-        if timeout==5:
-            (root/'reaping').touch()
-            deadline=time.monotonic()+5
-            while not (root/'release').exists():
-                if time.monotonic()>deadline: raise RuntimeError('Controller did not release cleanup')
-                time.sleep(0.01)
-        return super().wait(timeout=timeout)
 sys.argv=['verify_local.py','test','--force']
-with patch.object(verify.subprocess,'Popen',ObservedProcess):
-    raise SystemExit(verify.main())
+raise SystemExit(verify.main())
 '''
 
 
@@ -72,6 +69,8 @@ class VerificationInterruptionTests(unittest.TestCase):
                         self.assertIsNone(runner.poll(), 'Verifier must enter cleanup instead of exiting on the signal')
                         time.sleep(0.01)
                     self.assertTrue((root / 'reaping').exists())
+                    with self.assertRaises(ProcessLookupError):
+                        os.kill(worker, 0)
                     with self.assertRaisesRegex(RuntimeError, 'Another Veyra verification'):
                         with verify.lock(root / 'state'): pass
                     # Repeated signals, and a first signal during timeout cleanup, must
@@ -83,7 +82,7 @@ class VerificationInterruptionTests(unittest.TestCase):
                         with verify.lock(root / 'state'): pass
                     (root / 'release').touch()
                     stdout, stderr = runner.communicate(timeout=5)
-                    self.assertEqual(runner.returncode, 128 + signum if signum is not None else 1, stderr)
+                    self.assertEqual(runner.returncode, 128 + (signum if signum is not None else signal.SIGTERM), stderr)
                     with self.assertRaises(ProcessLookupError): os.kill(worker, 0)
                     with verify.lock(root / 'state'): pass
                     results = list((root / 'output').glob('*/result.json'))
@@ -104,7 +103,7 @@ class VerificationInterruptionTests(unittest.TestCase):
 class VerificationTests(unittest.TestCase):
     def setUp(self):
         self.temporary = tempfile.TemporaryDirectory()
-        self.base = Path(self.temporary.name)
+        self.base = Path(self.temporary.name).resolve()
         self.root = self.base / 'repo'
         for folder in ('Veyra', 'VeyraTests', 'Veyra.xcodeproj', 'scripts'):
             (self.root / folder).mkdir(parents=True)
@@ -114,15 +113,21 @@ class VerificationTests(unittest.TestCase):
                         patch.object(verify, 'source_digest', side_effect=lambda: verify.tree_digest([self.root / 'Veyra/example.swift'])),
                         patch.object(verify, 'toolchain_digest', return_value='toolchain-1'),
                         patch.object(verify, 'bind_focus_host_identity'),
-                        patch.object(verify, 'unregister_local_apps'),
+                        patch.object(verify, 'run_worker', side_effect=self.copy_focus_host),
+                        patch.object(verify, 'cleanup_local_apps'),
                         patch('sys.stdout', new=io.StringIO()), patch('sys.stderr', new=io.StringIO())]
         for item in self.patches:
             item.start()
             self.addCleanup(item.stop)
         self.addCleanup(self.temporary.cleanup)
 
-    def fake_execute(self, name, command, timeout, output, env):
-        (output / (name + '.log')).write_text('fixture success')
+    def copy_focus_host(self, command, timeout, lock_fd, *, check):
+        self.assertEqual(command[0], '/usr/bin/ditto')
+        shutil.copytree(command[1], command[2])
+        return 0
+
+    def fake_execute(self, name, command, timeout, output, env, *, lock_fd, log_directory=None):
+        ((log_directory or output) / (name + '.log')).write_text('fixture success')
         configuration = 'Release' if name == 'release-build' else 'Debug'
         built = verify.binary(configuration)
         built.parent.mkdir(parents=True, exist_ok=True)
@@ -180,7 +185,7 @@ class VerificationTests(unittest.TestCase):
             self.assertEqual(execute.call_count, 2)
 
     def testBuildRegistrationIsRetiredAfterSuccessReuseAndFailure(self):
-        with patch.object(verify, 'unregister_local_apps') as retire:
+        with patch.object(verify, 'cleanup_local_apps') as retire:
             with patch.object(verify, 'execute', side_effect=self.fake_execute):
                 verify.run(verify.arguments(['test']))
                 verify.run(verify.arguments(['test']))
@@ -190,7 +195,7 @@ class VerificationTests(unittest.TestCase):
             self.assertEqual(retire.call_count, 3)
 
     def testFailedRegistrationCleanupCannotBecomeReusableSuccess(self):
-        with patch.object(verify, 'unregister_local_apps', side_effect=RuntimeError('retire failed')):
+        with patch.object(verify, 'cleanup_local_apps', side_effect=RuntimeError('retire failed')):
             with patch.object(verify, 'execute', side_effect=self.fake_execute):
                 with self.assertRaisesRegex(RuntimeError, 'retire failed'):
                     verify.run(verify.arguments(['test']))
@@ -205,7 +210,7 @@ class VerificationTests(unittest.TestCase):
             verify.run(verify.arguments(['test']))
             (self.root / 'Veyra/example.swift').write_text('changed')
             verify.run(verify.arguments(['test']))
-            verify.binary('Debug').write_text('changed binary')
+            (verify.STATE / 'debug/Build/Products/Debug/VeyraTests.xctest/tests').write_text('changed tests')
             verify.run(verify.arguments(['test']))
             with patch.object(verify, 'toolchain_digest', return_value='toolchain-2'):
                 verify.run(verify.arguments(['test']))
@@ -251,8 +256,8 @@ class VerificationTests(unittest.TestCase):
                              selectors)
 
     def testChangingInputsDuringRunDoesNotCreateSuccess(self):
-        def mutate(*args):
-            self.fake_execute(*args)
+        def mutate(*args, **kwargs):
+            self.fake_execute(*args, **kwargs)
             (self.root / 'Veyra/example.swift').write_text('concurrent edit')
         with patch.object(verify, 'execute', side_effect=mutate):
             with self.assertRaisesRegex(RuntimeError, 'inconclusive'):
@@ -267,15 +272,15 @@ class VerificationTests(unittest.TestCase):
                 with verify.lock(verify.STATE):
                     self.fail('second verification acquired the lock')
 
-    def testPreviewReusesDebugBuildWithoutRepeatingTests(self):
+    def testPreviewBuildsWithoutRepeatingTestsAndReusesItsEvidence(self):
         with patch.object(verify, 'execute', side_effect=self.fake_execute) as execute:
             verify.run(verify.arguments(['test']))
             verify.run(verify.arguments(['previews', 'settings']))
             verify.run(verify.arguments(['previews', 'settings']))
             self.assertEqual([call.args[0] for call in execute.call_args_list],
-                             ['tests-diagnostics-configuration', 'previews-en', 'previews-zh'])
+                             ['tests-diagnostics-configuration', 'debug-build', 'debug-configuration', 'previews-en', 'previews-zh'])
             verify.run(verify.arguments(['previews', 'settings', '--language', 'en']))
-            self.assertEqual(execute.call_count, 4)
+            self.assertEqual(execute.call_count, 8)
 
     def testMissingPreviewEvidenceDoesNotPass(self):
         with patch.object(verify, 'execute', side_effect=self.fake_execute):
@@ -285,11 +290,11 @@ class VerificationTests(unittest.TestCase):
                 verify.run(verify.arguments(['previews', 'settings']))
         with patch.object(verify, 'execute', side_effect=self.fake_execute) as execute:
             verify.run(verify.arguments(['previews', 'settings']))
-            self.assertEqual(execute.call_count, 2)
+            self.assertEqual(execute.call_count, 4)
 
     def testSettingsPreviewRequiresNativeSinglePageAndScrollingEvidence(self):
-        def incomplete(name, command, timeout, output, env):
-            self.fake_execute(name, command, timeout, output, env)
+        def incomplete(name, command, timeout, output, env, **kwargs):
+            self.fake_execute(name, command, timeout, output, env, **kwargs)
             if name.startswith('previews-'):
                 directory = Path(command[command.index('--render-previews') + 1])
                 path = directory / 'settings-native-checks.json'
@@ -304,8 +309,8 @@ class VerificationTests(unittest.TestCase):
         for current, available in [('1.1.0', '1.2.0'), (None, None), ('7.4.2', '7.4.2'),
                                    ('7.4.2', '7.4.1'), ('7.4.2', 'invalid')]:
             with self.subTest(current=current, available=available):
-                def stale(name, command, timeout, output, env):
-                    self.fake_execute(name, command, timeout, output, env)
+                def stale(name, command, timeout, output, env, **kwargs):
+                    self.fake_execute(name, command, timeout, output, env, **kwargs)
                     if name.startswith('previews-'):
                         path = Path(command[command.index('--render-previews') + 1]) / 'settings-native-checks.json'
                         record = json.loads(path.read_text())
@@ -372,8 +377,8 @@ class VerificationTests(unittest.TestCase):
                 verify.arguments(['previews', target, '--native-only'])
 
     def testNativeMenuCannotPassWithoutActiveKeyWindowEvidence(self):
-        def inactive(name, command, timeout, output, env):
-            self.fake_execute(name, command, timeout, output, env)
+        def inactive(name, command, timeout, output, env, **kwargs):
+            self.fake_execute(name, command, timeout, output, env, **kwargs)
             if name.startswith('native-menu-'):
                 path = Path(command[command.index('--exercise-menu-to') + 1]) / 'menu-check.json'
                 records = json.loads(path.read_text())
@@ -387,8 +392,8 @@ class VerificationTests(unittest.TestCase):
         for invalid in ('missing', 'inactive', 'non-key', 'short-model-list', 'no-overflow',
                         'missing-position', 'no-movement', 'unstable-height'):
             with self.subTest(invalid=invalid):
-                def incomplete(name, command, timeout, output, env):
-                    self.fake_execute(name, command, timeout, output, env)
+                def incomplete(name, command, timeout, output, env, **kwargs):
+                    self.fake_execute(name, command, timeout, output, env, **kwargs)
                     if name.startswith('native-menu-'):
                         path = Path(command[command.index('--exercise-menu-to') + 1]) / 'menu-check.json'
                         rows = json.loads(path.read_text())
@@ -409,8 +414,8 @@ class VerificationTests(unittest.TestCase):
     def testNativeMenuRejectsMissingOrIncorrectActualAppearanceEvidence(self):
         for invalid in ('missing', 'wrong-appearance', 'wrong-resolution', 'wrong-contrast', 'wrong-transparency'):
             with self.subTest(invalid=invalid):
-                def incorrect(name, command, timeout, output, env):
-                    self.fake_execute(name, command, timeout, output, env)
+                def incorrect(name, command, timeout, output, env, **kwargs):
+                    self.fake_execute(name, command, timeout, output, env, **kwargs)
                     if name.startswith('native-menu-'):
                         path = Path(command[command.index('--exercise-menu-to') + 1]) / 'menu-check.json'
                         records = json.loads(path.read_text())
@@ -429,8 +434,8 @@ class VerificationTests(unittest.TestCase):
     def testNativeMenuRequiresBackgroundOpeningAndFocusRestorationForBothSources(self):
         for source in (0, 1):
             for field in ('openedFromBackground', 'previousApplicationRestored'):
-                def incomplete(name, command, timeout, output, env):
-                    self.fake_execute(name, command, timeout, output, env)
+                def incomplete(name, command, timeout, output, env, **kwargs):
+                    self.fake_execute(name, command, timeout, output, env, **kwargs)
                     if name.startswith('native-menu-'):
                         path = Path(command[command.index('--exercise-menu-to') + 1]) / 'menu-check.json'
                         records = json.loads(path.read_text())
@@ -445,12 +450,13 @@ class VerificationTests(unittest.TestCase):
         source.parent.mkdir(parents=True)
         original = plistlib.dumps({'CFBundleIdentifier': 'com.veyra.fixture', 'LSUIElement': True})
         source.write_bytes(original)
-        verify.prepare_focus_host_app()
+        with verify.lock() as lock_fd:
+            verify.prepare_focus_host_app(lock_fd)
         copied = plistlib.loads((verify.focus_host_app() / 'Contents/Info.plist').read_bytes())
         self.assertEqual(copied['CFBundleIdentifier'], 'com.veyra.fixture.keyboard-focus-host')
         self.assertFalse(copied['LSUIElement'])
         self.assertEqual(source.read_bytes(), original)
-        verify.bind_focus_host_identity.assert_called_once_with(verify.focus_host_app(), 'com.veyra.fixture.keyboard-focus-host')
+        verify.bind_focus_host_identity.assert_called_once_with(verify.focus_host_app(), 'com.veyra.fixture.keyboard-focus-host', lock_fd)
 
     def testFocusHostSigningFailureCannotRunNativeChecksOrBecomeSuccess(self):
         with patch.object(verify, 'bind_focus_host_identity', side_effect=RuntimeError('fixture signing failed')), \
@@ -512,17 +518,19 @@ class VerificationTests(unittest.TestCase):
 
     def testZeroTestRunCannotPass(self):
         self.root.joinpath('logs').mkdir()
-        with patch.object(verify.subprocess, 'Popen') as popen:
-            popen.return_value.wait.return_value = 0
+        with patch.object(verify, 'run_worker', return_value=0):
             with self.assertRaisesRegex(RuntimeError, 'nonempty XCTest'):
-                verify.execute('tests-diagnostics-configuration', ['/fixture'], 1, self.root / 'logs', {})
+                verify.execute('tests-diagnostics-configuration', ['/fixture'], 1, self.root / 'logs', {}, lock_fd=None)
 
-    def testFailedWorkerReapDoesNotEnterAnUnboundedContextManagerWait(self):
+    def testFailedGUIOpenerReapDoesNotEnterAnUnboundedContextManagerWait(self):
         self.root.joinpath('logs').mkdir()
-        with patch.object(verify.subprocess, 'Popen') as popen, patch.object(verify.os, 'killpg'):
+        fixture = (self.root / 'logs', Path('/fixture'), str(uuid.uuid4()))
+        with patch.object(verify.subprocess, 'Popen') as popen, patch.object(verify.os, 'killpg'), \
+                patch.object(verify, 'preview_fixture', return_value=fixture), \
+                patch.object(verify, 'stop_preview_fixture'):
             popen.return_value.wait.side_effect = [subprocess.TimeoutExpired('fixture', 1), subprocess.TimeoutExpired('fixture', 5)]
             with self.assertRaises(subprocess.TimeoutExpired):
-                verify.execute('fixture', ['/fixture'], 1, self.root / 'logs', {})
+                verify.execute('fixture', ['/fixture'], 1, self.root / 'logs', {}, lock_fd=None)
             self.assertEqual(popen.return_value.wait.call_count, 2)
 
 
@@ -660,17 +668,17 @@ time.sleep(30)
             command = ['/usr/bin/open', '--exercise-menu-to', str(directory / 'fixture'), '--preview-lease', token]
             with patch.object(verify.subprocess, 'Popen', side_effect=OSError('fixture launch failure')):
                 with self.assertRaises(OSError):
-                    verify.execute('native-menu-light', command, 1, directory, {})
+                    verify.execute('native-menu-light', command, 1, directory, {}, lock_fd=None)
             self.assertFalse((directory / 'fixture/active-lease').exists())
             with patch.object(verify.subprocess, 'Popen') as launch:
                 launch.return_value.wait.return_value = 0
                 with self.assertRaisesRegex(RuntimeError, 'no successful GUI preview result'):
-                    verify.execute('native-menu-light', command, 1, directory, {})
+                    verify.execute('native-menu-light', command, 1, directory, {}, lock_fd=None)
             render_command = ['/usr/bin/open', '--render-previews', str(directory / 'layouts'), '--preview-lease', token]
             with patch.object(verify.subprocess, 'Popen') as launch:
                 launch.return_value.wait.return_value = 0
                 with self.assertRaisesRegex(RuntimeError, 'no successful GUI preview result'):
-                    verify.execute('previews-en', render_command, 1, directory, {})
+                    verify.execute('previews-en', render_command, 1, directory, {}, lock_fd=None)
             self.assertFalse((directory / 'layouts/active-lease').exists())
 
     def testTimeoutAndInterruptionStopDetachedAppBeforeReturning(self):
@@ -691,7 +699,7 @@ time.sleep(30)
                         patch.object(verify.subprocess, 'Popen', Opener):
                     with self.assertRaises(KeyboardInterrupt if mode == 'interrupt' else RuntimeError):
                         verify.execute('native-menu-light', [sys.executable, '-I', '-B', '-c', 'import time; time.sleep(30)'],
-                                       0.1, directory, {})
+                                       0.1, directory, {}, lock_fd=None)
                 self.assertEqual(child.wait(timeout=5), -signal.SIGKILL)
                 self.assertFalse((directory / 'active-lease').exists())
 

@@ -24,6 +24,14 @@ import sys
 import time
 
 home = Path(os.environ["CODEX_HOME"])
+if os.environ.get("VEYRA_DIAGNOSTICS_ROOT"):
+    group = int(os.environ["VEYRA_DIAGNOSTICS_GROUP"])
+    # Foundation Process starts its child in a new group in the same session.
+    # This fake sidecar rejoins the outer test worker before reading requests.
+    if os.getppid() == 1:
+        sys.exit(0)
+    os.setpgid(0, group)
+    (home / "sidecar-group").write_text(str(os.getpgrp()))
 mode = (home / "mode").read_text()
 for line in sys.stdin:
     request = json.loads(line)
@@ -63,8 +71,43 @@ for line in sys.stdin:
 '''
 
 
+def fixture_directory(prefix):
+    return tempfile.TemporaryDirectory(prefix=prefix, dir=os.environ.get('VEYRA_DIAGNOSTICS_ROOT'))
+
+
+def diagnostics_group():
+    if not os.environ.get('VEYRA_DIAGNOSTICS_ROOT'):
+        return None
+    group = int(os.environ.get('VEYRA_DIAGNOSTICS_GROUP', '0'))
+    if group <= 1 or group != os.getppid() or group != os.getpgrp() or group != os.getsid(0):
+        raise RuntimeError('Managed diagnostics must run in the verification test worker session')
+    return group
+
+
+def run_diagnostic(command, timeout, *, env=None):
+    group = diagnostics_group()
+    # Restore the app's default SIGPIPE to exercise its descriptor-level protection.
+    with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
+                          env=env, start_new_session=group is None) as process:
+        try:
+            stdout, stderr = process.communicate(timeout=timeout)
+        except subprocess.TimeoutExpired:
+            message = f'Diagnostic app did not finish within {timeout}s'
+            if group is not None:
+                # This session belongs to the fixed verifier. Abort the test worker
+                # and all its diagnostics together so the supervisor can reap it.
+                print(message, file=sys.stderr, flush=True)
+            try:
+                os.killpg(group if group is not None else process.pid, signal.SIGKILL)
+            except ProcessLookupError:
+                pass
+            process.communicate()
+            raise AssertionError(message) from None
+        return subprocess.CompletedProcess(command, process.returncode, stdout, stderr)
+
+
 def run_case(app, mode, expected_code, network=True, with_task=False, benchmark=False):
-    with tempfile.TemporaryDirectory(prefix="veyra-diagnostics-") as directory:
+    with fixture_directory("veyra-diagnostics-") as directory:
         home = Path(directory)
         with sqlite3.connect(home / "state_5.sqlite") as db:
             db.execute("CREATE TABLE threads (id TEXT, rollout_path TEXT, title TEXT, source TEXT, updated_at INTEGER, archived INTEGER)")
@@ -101,18 +144,8 @@ def run_case(app, mode, expected_code, network=True, with_task=False, benchmark=
             command.append("--network")
         if benchmark:
             command.append("--energy-benchmark")
-        # Python restores SIGPIPE to its default in the app, exposing missing descriptor protection.
-        with subprocess.Popen(command, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True,
-                              env=environment, restore_signals=True, start_new_session=True) as process:
-            try:
-                stdout, stderr = process.communicate(timeout=15)
-            except subprocess.TimeoutExpired:
-                try:
-                    os.killpg(process.pid, signal.SIGKILL)
-                except ProcessLookupError:
-                    pass
-                process.communicate()
-                raise AssertionError(f"{mode}: app did not finish within 15 seconds") from None
+        process = run_diagnostic(command, timeout=15, env=environment)
+        stdout, stderr = process.stdout, process.stderr
         assert process.returncode == 0, f"{mode}: app exited with {process.returncode}: {stderr}"
         for secret in SECRETS + [str(home), "PRIVATE_RESPONSE", "PRIVATE_INTERPRETER", "fixture@example.invalid"]:
             assert secret not in stdout + stderr, f"{mode}: private fixture data escaped diagnostics"
@@ -137,6 +170,9 @@ def run_case(app, mode, expected_code, network=True, with_task=False, benchmark=
         else:
             assert isinstance(payload["quotaError"], str) and payload["quotaError"]
         if mode != "launch_failed" and network:
+            group = diagnostics_group()
+            if group is not None:
+                assert (home / "sidecar-group").read_text() == str(group), "The fake sidecar escaped the test worker group"
             requests = (home / "requests").read_text().splitlines()
             assert requests[0] == "initialize"
             with (app.parent.parent / "Info.plist").open("rb") as info:
@@ -155,12 +191,12 @@ def run_language_cases(app):
         ('("fr-FR", "zh-Hans")', 'fr_FR', '诊断失败：无法完成本机诊断。'),
         ('(en)', 'zh_CN', 'Diagnostics failed: unable to complete local diagnostics.'),
     ]
-    with tempfile.TemporaryDirectory(prefix="veyra-language-") as home:
+    with fixture_directory("veyra-language-") as home:
         for languages, locale, expected in cases:
-            result = subprocess.run([
+            result = run_diagnostic([
                 str(app), "--diagnose", "-codexHome", home,
                 "-AppleLanguages", languages, "-AppleLocale", locale,
-            ], capture_output=True, text=True, timeout=15)
+            ], timeout=15)
             assert result.returncode == 0, result.stderr
             assert result.stdout.strip() == expected, (languages, locale, result.stdout)
             print(f"PASS language: {languages}, region: {locale}")
@@ -170,7 +206,7 @@ def run_language_cases(app):
 def run_revoked_native_lease_cases(app):
     for mode in ('menu', 'layouts'):
         for contents in (None, 'wrong-token'):
-            with tempfile.TemporaryDirectory(prefix='veyra-preview-lease-') as name:
+            with fixture_directory('veyra-preview-lease-') as name:
                 directory = Path(name)
                 token = str(uuid.uuid4())
                 if contents is not None:
@@ -178,16 +214,22 @@ def run_revoked_native_lease_cases(app):
                 arguments = (['--preview-menu', 'multiple', '--show-menu', '--exit-after-menu-checks',
                               '--exercise-menu-to', str(directory)] if mode == 'menu'
                              else ['--render-previews', str(directory)])
-                result = subprocess.run([str(app)] + arguments + ['--preview-lease', token],
-                    capture_output=True, text=True, timeout=10, start_new_session=True)
+                result = run_diagnostic([str(app)] + arguments + ['--preview-lease', token], timeout=10)
                 assert result.returncode == 1, 'A revoked GUI fixture must exit before initializing the app'
                 assert result.stderr.strip() == 'GUI preview fixture lease is unavailable.'
                 receipt = json.loads((directory / 'process.json').read_text())
-                assert receipt['pid'] == receipt['group'] and receipt['token'] == token
+                assert receipt['group'] == (diagnostics_group() or receipt['pid']) and receipt['token'] == token
                 assert not (directory / 'menu-check.json').exists()
                 assert not (directory / 'layouts.json').exists()
-    print('PASS diagnostics: revoked and replaced GUI launch leases')
-    return 4
+    with fixture_directory('veyra-preview-lease-') as name:
+        removed = Path(name) / 'already-cleaned'
+        result = run_diagnostic([str(app), '--render-previews', str(removed), '--preview-lease', str(uuid.uuid4())],
+                                timeout=10)
+        assert result.returncode == 1
+        assert result.stderr.strip() == 'GUI preview fixture lease is unavailable.'
+        assert not removed.exists(), 'A delayed GUI fixture must not recreate a cleaned preview directory'
+    print('PASS diagnostics: revoked, replaced, and cleaned GUI launch leases')
+    return 5
 
 
 def run_unsupported_command_cases(app):
@@ -205,12 +247,11 @@ def run_unsupported_command_cases(app):
         ['--exercise-menu-to', 'PRIVATE_VALUE'],
         ['--render-previews', 'PRIVATE_VALUE', '--preview-menu', 'single'],
     ]
-    with tempfile.TemporaryDirectory(prefix='veyra-unsupported-command-') as home:
+    with fixture_directory('veyra-unsupported-command-') as home:
         for arguments in commands:
             # Keep a future validation regression isolated even if it reaches app startup.
             isolated = ['--energy-benchmark', '-codexHome', home, '-codexExecutable', '/usr/bin/true']
-            result = subprocess.run([str(app)] + arguments + isolated,
-                env=dict(os.environ, CODEX_HOME=home), capture_output=True, text=True, timeout=5)
+            result = run_diagnostic([str(app)] + arguments + isolated, timeout=5, env=dict(os.environ, CODEX_HOME=home))
             assert result.returncode == 64, 'Unsupported command must exit before starting the application'
             assert result.stdout == '', 'Unsupported command must not write credential output'
             assert result.stderr == 'Veyra: unsupported or incomplete command-line arguments.\n'

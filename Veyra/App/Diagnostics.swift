@@ -35,9 +35,9 @@ enum Diagnostics {
         } else { throw MenuCheckError.invalidLease }
         guard arguments.indices.contains(destination + 1) else { throw MenuCheckError.invalidLease }
         let directory = URL(fileURLWithPath: arguments[destination + 1], isDirectory: true)
-        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
         let token = arguments[index + 1]
         let receipt: [String: Any] = ["pid": ProcessInfo.processInfo.processIdentifier, "group": getpgrp(), "token": token]
+        // The runner owns this directory. A delayed launch must not recreate it after cleanup.
         try JSONSerialization.data(withJSONObject: receipt, options: [.sortedKeys])
             .write(to: directory.appendingPathComponent("process.json"), options: [.atomic])
         guard try String(contentsOf: directory.appendingPathComponent("active-lease"), encoding: .utf8) == token else {

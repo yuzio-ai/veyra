@@ -31,6 +31,7 @@ class AppCleanupTests(unittest.TestCase):
                         patch.object(cleanup, 'TEMP_STATES', self.states),
                         patch.object(cleanup.Path, 'home', return_value=self.home),
                         patch.object(cleanup, 'registered_apps', side_effect=lambda: self.registered.copy()),
+                        patch.object(cleanup, 'active_executables', return_value=[]),
                         patch.object(cleanup, 'running_executables', return_value=[]),
                         patch.object(cleanup, 'unregister'),
                         patch('sys.stdout', new=io.StringIO())]
@@ -205,6 +206,117 @@ class AppCleanupTests(unittest.TestCase):
                 self.assertEqual(result.returncode, expected, result.stderr)
                 self.assertEqual((project / 'retired').read_text().splitlines(),
                                  ['unregister', str(project / 'build/Build/Products/Release/Veyra.app')])
+
+    def testBuildCleanFlagRemovesOnExit(self):
+        project = self.base / 'shell-clean-fixture'
+        scripts = project / 'scripts'
+        scripts.mkdir(parents=True)
+        build = scripts / 'build.sh'
+        build.write_bytes(Path(__file__).with_name('build.sh').read_bytes())
+        helper = scripts / 'cleanup_app_copies.py'
+        helper.write_text('from pathlib import Path\nimport sys\n'
+                          'root=Path(__file__).resolve().parent.parent\n'
+                          '(root/"retired").write_text("\\n".join(sys.argv[1:]))\n')
+        fake = project / 'xcodebuild'
+        fake.write_text('#!/bin/zsh\nexit 0\n')
+        fake.chmod(0o755)
+        env = dict(os.environ, PATH=str(project) + ':' + os.environ.get('PATH', ''))
+        env.pop('VEYRA_DERIVED_DATA_PATH', None)
+        result = subprocess.run(['/bin/zsh', '-f', str(build), '--unsigned', '--clean'], env=env,
+                                capture_output=True, text=True, timeout=10)
+        self.assertEqual(result.returncode, 0, result.stderr)
+        self.assertEqual((project / 'retired').read_text().splitlines(),
+                         ['remove', str(project / 'build/Build/Products/Release/Veyra.app')])
+
+    def testTestExitTrapRemovesDebugAppOnSuccessAndFailure(self):
+        project = self.base / 'test-shell-fixture'
+        scripts = project / 'scripts'
+        scripts.mkdir(parents=True)
+        test_script = scripts / 'test.sh'
+        test_script.write_bytes(Path(__file__).with_name('test.sh').read_bytes())
+        (scripts / 'cleanup_app_copies.py').write_text(
+            'from pathlib import Path\nimport sys\n'
+            'root=Path(__file__).resolve().parent.parent\n'
+            '(root/"cleaned").write_text("\\n".join(sys.argv[1:]))\n'
+            'sys.exit(int((root/"cleanup-exit").read_text()))\n')
+        for name in ('test_diagnostics.py', 'test_cleanup_app_copies.py',
+                     'test_local_verification.py', 'test_verification_retention.py',
+                     'test_measure_energy.py', 'verify_configuration.py'):
+            (scripts / name).write_text('import sys\nsys.exit(0)\n')
+        fake = project / 'xcodebuild'
+        derived = project / 'derived'
+        env = dict(os.environ, PATH=str(project) + ':' + os.environ.get('PATH', ''),
+                   VEYRA_DERIVED_DATA_PATH=str(derived))
+        for test_exit, cleanup_exit, expected in ((0, 0, 0), (5, 0, 5), (0, 8, 1)):
+            with self.subTest(test_exit=test_exit, cleanup_exit=cleanup_exit):
+                fake.write_text(f'#!/bin/zsh\nexit {test_exit}\n')
+                fake.chmod(0o755)
+                (project / 'cleanup-exit').write_text(str(cleanup_exit))
+                result = subprocess.run(['/bin/zsh', '-f', str(test_script), '--unsigned'], env=env,
+                                        capture_output=True, text=True, timeout=10)
+                self.assertEqual(result.returncode, expected, result.stderr)
+                self.assertEqual((project / 'cleaned').read_text().splitlines(),
+                                 ['remove', str(derived / 'Build/Products/Debug/Veyra.app')])
+
+    def testRemoveBundlesEnforcesDisposableAndSafetyBoundaries(self):
+        disposable_app = self.bundle(self.states / ('d' * 16) / 'debug/Build/Products/Debug/Veyra.app')
+        fixture_app = self.bundle(self.states / ('d' * 16) / 'focus-host/Veyra Keyboard Fixture.app',
+                                  'ai.yuzio.veyra.keyboard-focus-host')
+        incomplete = self.root / 'build/interrupted/Veyra.app'
+        incomplete.mkdir(parents=True)
+        self.registered.add(incomplete)
+        installed = self.bundle(self.home / 'Applications/Veyra.app')
+        archived = self.bundle(self.home / 'release.xcarchive/Products/Applications/Veyra.app')
+        unrelated = self.bundle(self.root / 'build/other/Veyra.app', 'example.other')
+        unowned = self.bundle(self.home / 'Downloads/Veyra.app')
+        running = self.bundle(self.root / 'build/live/Veyra.app')
+        with patch.object(cleanup, 'active_executables', return_value=[running / 'Contents/MacOS/Veyra']):
+            cleanup.remove_bundles([
+                disposable_app, fixture_app, incomplete, installed, archived, unrelated, unowned, running,
+                self.root / 'build/nonexistent/Veyra.app',
+            ])
+        self.assertFalse(disposable_app.exists())
+        self.assertFalse(fixture_app.exists())
+        self.assertFalse(incomplete.exists())
+        self.assertTrue(all(path.exists() for path in (installed, archived, unrelated, unowned, running)))
+        self.assertEqual({call.args[0] for call in cleanup.unregister.call_args_list},
+                         {disposable_app, fixture_app, incomplete, unowned, running})
+
+    def testManagedPartialBundlesCanBeRecoveredWithoutRegistration(self):
+        state = self.states / ('e' * 16)
+        focus = state / 'focus-host/Veyra Keyboard Fixture.app'
+        (focus / 'Contents').mkdir(parents=True)
+        (focus / 'Contents/Info.plist').write_text('<?xml version="1.0"?><plist><dict>')
+        debug = state / 'debug/Build/Products/Debug/Veyra.app'
+        debug.mkdir(parents=True)
+        (state / 'manages-scratch-apps').touch()
+        neighbor = state / 'focus-host/Veyra.app'
+        neighbor.mkdir()
+        unclaimed = self.states / ('f' * 16) / 'focus-host/Veyra Keyboard Fixture.app'
+        unclaimed.mkdir(parents=True)
+
+        cleanup.remove_bundles([focus, neighbor, unclaimed])
+        self.assertFalse(focus.exists())
+        self.assertTrue(neighbor.exists())
+        self.assertTrue(unclaimed.exists())
+        actions = {row['path']: row['action'] for row in cleanup.cleanup(True)}
+        self.assertEqual(actions[str(debug)], 'remove-bundle')
+        self.assertFalse(debug.exists())
+        cleanup.unregister.assert_not_called()
+
+    def testManagedPathStillPreservesRunningAndUnrelatedBundles(self):
+        state = self.states / ('e' * 16)
+        focus = state / 'focus-host/Veyra Keyboard Fixture.app'
+        focus.mkdir(parents=True)
+        (state / 'manages-scratch-apps').touch()
+        debug = self.bundle(state / 'debug/Build/Products/Debug/Veyra.app', 'example.other')
+        self.registered.clear()
+
+        with patch.object(cleanup, 'active_executables', return_value=[focus / 'Contents/MacOS/Veyra']):
+            cleanup.remove_bundles([focus, debug])
+        self.assertTrue(focus.exists())
+        self.assertTrue(debug.exists())
+        cleanup.unregister.assert_not_called()
 
 
 if __name__ == '__main__':
