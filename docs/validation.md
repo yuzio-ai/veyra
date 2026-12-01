@@ -6,7 +6,7 @@
 
 | 入口 | 当前检查 |
 | --- | --- |
-| `verify_local.py test` | XCTest、隔离应用诊断、应用副本清理回归、工程配置检查 |
+| `verify_local.py test` | XCTest、隔离应用诊断、应用副本清理和验证产物保留回归、工程配置检查 |
 | `verify_local.py previews settings` | 中英文单页设置、路径编辑、快捷键、更新状态、缩小窗口后的滚动 |
 | `verify_local.py previews menu` | 中英文任务、项目分组、用量及 API 参考费用明细、额度、重置次数与来源状态；费用按需读取、模型分项与缺失提示；六种原生菜单外观的长列表滚动、Escape 和焦点恢复 |
 | `verify_local.py release-build` | 未签名通用 Release、产物配置与辅助工具编译 |

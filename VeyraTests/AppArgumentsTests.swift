@@ -13,7 +13,8 @@ final class AppArgumentsTests: XCTestCase {
     func testUnknownCommandsAndIncompleteOptionsFailBeforeAppStartup() {
         for arguments in [["--unknown-command", "PRIVATE_VALUE"], ["--render-previews"],
                           ["--preview-lease", "--diagnose"], ["--preview-menu", ""],
-                          ["-codexHome"], ["unexpected-value"]] {
+                          ["-codexHome"], ["unexpected-value"],
+                          ["--energy-benchmark", "--diagnose"], ["--energy-benchmark", "--show-panel"]] {
             XCTAssertFalse(AppArguments.accepts(arguments))
         }
     }
@@ -42,15 +43,14 @@ final class AppArgumentsTests: XCTestCase {
         }
     }
 
-    func testValidPreviewModesAndBenchmarkRemainSupported() {
+    func testValidPreviewAndSmokeTestModesRemainSupported() {
         for arguments in [
             ["--render-previews", "/tmp/fixture", "--exercise-settings"],
             ["--render-previews", "/tmp/fixture", "--preview-settings-only"],
             ["--preview-menu", "tasks-only", "--preview-appearance", "dark-increased", "--show-menu",
              "--exercise-menu-to", "/tmp/fixture", "--exit-after-menu-checks"],
             ["--preview-focus-host", "/tmp/fixture", "--preview-lease", UUID().uuidString],
-            ["--energy-benchmark", "--diagnose", "--network"],
-            ["--energy-benchmark", "--show-panel"], ["--capture-menu-to", "/tmp/fixture/menu.png"]
+            ["--show-panel"], ["--capture-menu-to", "/tmp/fixture/menu.png"]
         ] {
             XCTAssertTrue(AppArguments.accepts(arguments), String(describing: arguments))
         }

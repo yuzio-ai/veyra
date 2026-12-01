@@ -33,7 +33,7 @@ VEYRA_DERIVED_DATA_PATH=/tmp/veyra-tests ./scripts/test.sh
 
 前缀规则只匹配这条入口命令本身。`cd repo && … 2>&1 | tail -10` 会变成由 `cd`、入口命令和 `tail` 组成的复合命令，后两段不在任何窄范围规则里，因此每次都要人工授权；放宽到能匹配这种复合写法就等于放行任意 shell。工作目录由会话或 `workdir` 指定，日志由入口写入本次的 `build/local-verification/<时间戳>-<随机 ID>/`，失败信息本身带有日志路径，不需要外层管道裁剪。`--only-testing` 可重复，多个选择器在同一次 `test` 中传给 `test.sh`。
 
-`test` 复用 `test.sh`，串联 XCTest、隔离诊断、应用副本清理回归和配置检查。`previews menu|settings` 默认生成中英文固定数据预览，可用 `--language en|zh` 限定语言；需要新的 Debug 产物时只构建，不隐式运行 XCTest。`release-build` 复用 `build.sh`，检查无签名通用 Release 产物与辅助功能读取工具的 Swift 6 编译。普通 `build.sh` 与 `test.sh` 仍保留原有签名行为；自动入口使用 `--unsigned`。
+`test` 复用 `test.sh`，串联 XCTest、隔离诊断、应用副本清理、验证产物保留回归和配置检查。`previews menu|settings` 默认生成中英文固定数据预览，可用 `--language en|zh` 限定语言；需要新的 Debug 产物时只构建，不隐式运行 XCTest。`release-build` 复用 `build.sh`，检查无签名通用 Release 产物与辅助功能读取工具的 Swift 6 编译。普通 `build.sh` 与 `test.sh` 仍保留原有签名行为；自动入口使用 `--unsigned`。
 
 派生数据与互斥锁位于 `/private/tmp/veyra-local-verification/<仓库路径哈希>/`，避开 Documents 的测试运行器限制。每次实际执行都在 `build/local-verification/<UTC 时间与随机 ID>/` 保留独立日志和 `result.json`。并发调用直接失败，不视为通过。收到 SIGINT、SIGTERM 或执行超时时，入口先终止工作进程组并回收直接子进程，再释放互斥锁；中断结果记为失败，不保存本次成功缓存。清理期间重复终止信号不会跳过回收。固定入口不接受任意派生目录、Xcode 参数或可执行路径。
 
@@ -172,11 +172,6 @@ iconutil -c icns build/Veyra.iconset -o Veyra/AppIcon.icns
 `--render-previews` 渲染菜单及通用设置固定夹具，覆盖浅色、深色和增加对比度。`--preview-settings-only` 只渲染设置。场景定义以 `AppArguments.MenuScenario`、`PreviewSupport.SettingsScenario` 和输出的 `layouts.json` 为准。无效或已移除的场景与外观、重复的取值选项、冲突的主模式，以及缺少主模式的预览选项，均在启动界面前失败，不会回退到真实监控。
 
 核心测试覆盖额度窗口、缓存、累计 token、日志增量读取、文件替换与截断、父子任务、状态合并、进程证据、只读 SQLite、RPC 初始化与断管重连，以及诊断输出的隐私边界。尺寸测试覆盖自然高度、溢出上限、窗口边距、展开与收起及多屏尺寸变化。任务家族的专项结果见[父子任务卡片验收](history/task-family-validation.md)。
-
-## 能耗验证
-
-专项能耗基准测试脚本已从仓库移除；历史测试方法、实测结果与限制见[能耗优化验收记录](history/energy-validation.md)和 [energy-measurements.json](history/energy-measurements.json)。应用仍保留 `--energy-benchmark` 隔离启动参数及诊断标记。
-
 
 ### 设置与菜单验证
 

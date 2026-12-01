@@ -153,12 +153,6 @@ final class LocalizationTests: XCTestCase {
                 XCTAssertEqual(L10n.text("Updating…"), chinese ? "更新中…" : "Updating…")
                 XCTAssertEqual(L10n.text("Updating. Showing the previous recorded result."),
                                chinese ? "正在更新。当前显示上次记录的结果。" : "Updating. Showing the previous recorded result.")
-                let samples: Int64 = 2
-                XCTAssertEqual(L10n.text("\(samples) completed-turn samples"),
-                               chinese ? "2 个已完成轮次样本" : "2 completed-turn samples")
-                let oneSample: Int64 = 1
-                XCTAssertEqual(L10n.text("\(oneSample) completed-turn samples"),
-                               chinese ? "1 个已完成轮次样本" : "1 completed-turn sample")
                 XCTAssertEqual(TaskSessionText.basedOn(11), chinese ? "基于11轮" : "Based on 11 turns")
                 XCTAssertEqual(TaskSessionText.basedOn(1), chinese ? "基于1轮" : "Based on 1 turn")
                 XCTAssertEqual(TaskSource.desktop.label, "Codex")

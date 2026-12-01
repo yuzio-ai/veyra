@@ -36,7 +36,7 @@ final class MonitorAppDelegate: NSObject, NSApplicationDelegate {
     private lazy var shortcuts = ShortcutStore(registrar: CarbonHotKeyRegistrar(), defaults: allowsGlobalShortcut ? .standard : nil)
     private var allowsGlobalShortcut: Bool {
         let isolatedModes = ["--diagnose", "--render-previews", "--preview-menu", "--show-panel",
-                             "--capture-menu-to", "--exercise-menu-to", "--energy-benchmark"]
+                             "--capture-menu-to", "--exercise-menu-to"]
         return !CommandLine.arguments.contains(where: { isolatedModes.contains($0) })
             && ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil
     }
@@ -45,8 +45,7 @@ final class MonitorAppDelegate: NSObject, NSApplicationDelegate {
         if let scenario = PreviewSupport.menuScenario {
             return UpdateStore.preview(scenario == .updateAvailable ? .available : .idle)
         }
-        if arguments.contains("--diagnose") || arguments.contains("--render-previews") || arguments.contains("--preview-menu")
-            || arguments.contains("--energy-benchmark") {
+        if arguments.contains("--diagnose") || arguments.contains("--render-previews") || arguments.contains("--preview-menu") {
             return UpdateStore()
         }
         return UpdateStore(defaults: .standard, networkEnabled: true)

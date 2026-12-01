@@ -27,7 +27,7 @@ enum AppArguments {
 
     static func accepts(_ arguments: [String]) -> Bool {
         let flags: Set<String> = [
-            "--diagnose", "--network", "--energy-benchmark", "--show-menu", "--show-panel",
+            "--diagnose", "--network", "--show-menu", "--show-panel",
             "--exit-after-menu-checks", "--preview-reduce-transparency", "--preview-settings-only",
             "--exercise-settings", "--exercise-settings-only"
         ]

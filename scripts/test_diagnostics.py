@@ -106,7 +106,7 @@ def run_diagnostic(command, timeout, *, env=None):
         return subprocess.CompletedProcess(command, process.returncode, stdout, stderr)
 
 
-def run_case(app, mode, expected_code, network=True, with_task=False, benchmark=False):
+def run_case(app, mode, expected_code, network=True, with_task=False):
     with fixture_directory("veyra-diagnostics-") as directory:
         home = Path(directory)
         with sqlite3.connect(home / "state_5.sqlite") as db:
@@ -142,15 +142,12 @@ def run_case(app, mode, expected_code, network=True, with_task=False, benchmark=
         command = [str(app), "--diagnose", "-codexHome", str(home), "-codexExecutable", str(executable)]
         if network:
             command.append("--network")
-        if benchmark:
-            command.append("--energy-benchmark")
         process = run_diagnostic(command, timeout=15, env=environment)
         stdout, stderr = process.stdout, process.stderr
         assert process.returncode == 0, f"{mode}: app exited with {process.returncode}: {stderr}"
         for secret in SECRETS + [str(home), "PRIVATE_RESPONSE", "PRIVATE_INTERPRETER", "fixture@example.invalid"]:
             assert secret not in stdout + stderr, f"{mode}: private fixture data escaped diagnostics"
         payload = json.loads(stdout)
-        assert payload['energyBenchmarkIsolation'] is benchmark, f"{mode}: unexpected benchmark isolation capability"
         assert "quotaErrorCode" in payload, f"{mode}: missing error code field"
         assert payload["quotaErrorCode"] == expected_code, f"{mode}: unexpected error category: {payload}"
         if with_task:
@@ -246,11 +243,14 @@ def run_unsupported_command_cases(app):
         ['--preview-menu', 'single', '--preview-menu', 'multiple'], ['--preview-settings-only'],
         ['--exercise-menu-to', 'PRIVATE_VALUE'],
         ['--render-previews', 'PRIVATE_VALUE', '--preview-menu', 'single'],
+        ['--energy-benchmark', '--diagnose'],
+        ['--energy-benchmark', '--show-panel'],
     ]
     with fixture_directory('veyra-unsupported-command-') as home:
         for arguments in commands:
-            # Keep a future validation regression isolated even if it reaches app startup.
-            isolated = ['--energy-benchmark', '-codexHome', home, '-codexExecutable', '/usr/bin/true']
+            # An invalid lease stops startup before NSApplication even if argument validation regresses.
+            isolated = ['--preview-lease', 'invalid-fixture-token',
+                        '-codexHome', home, '-codexExecutable', '/usr/bin/true']
             result = run_diagnostic([str(app)] + arguments + isolated, timeout=5, env=dict(os.environ, CODEX_HOME=home))
             assert result.returncode == 64, 'Unsupported command must exit before starting the application'
             assert result.stdout == '', 'Unsupported command must not write credential output'
@@ -276,11 +276,10 @@ def main():
         run_case(app, mode, expected_code)
     run_case(app, "success", None, network=False)
     run_case(app, "success", None, network=False, with_task=True)
-    run_case(app, "success", None, network=False, with_task=True, benchmark=True)
     language_checks = run_language_cases(app)
     lease_checks = run_revoked_native_lease_cases(app)
     argument_checks = run_unsupported_command_cases(app)
-    print(f"Passed {len(cases) + 3 + lease_checks + argument_checks} isolated app diagnostics checks and {language_checks} language checks")
+    print(f"Passed {len(cases) + 2 + lease_checks + argument_checks} isolated app diagnostics checks and {language_checks} language checks")
 
 
 if __name__ == "__main__":

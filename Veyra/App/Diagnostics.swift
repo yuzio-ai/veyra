@@ -508,7 +508,6 @@ enum Diagnostics {
                 let quota = CommandLine.arguments.contains("--network")
                     ? await client.fetch(location: location) : QuotaRefresh()
                 let result: [String: JSONValue] = [
-                    "energyBenchmarkIsolation": .bool(CommandLine.arguments.contains("--energy-benchmark")),
                     "quotaError": quota.error.map { .string($0.message) } ?? .null,
                     "quotaErrorCode": quota.error.map { .string($0.rawValue) } ?? .null,
                     "taskWarning": initial.warning.map { .string($0.message) } ?? .null,

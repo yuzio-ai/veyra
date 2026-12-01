@@ -24,7 +24,7 @@
 | [project-task-grouping-validation.md](project-task-grouping-validation.md) | 2026-10-31 | 任务按会话项目分组 | 当前行为已写入使用指南与数据隐私文档 |
 | [task-family-validation.md](task-family-validation.md) | 2026-09-03 | 父子任务卡片 | 被后续验证记录取代 |
 | [reset-credits-validation.md](reset-credits-validation.md) | 2026-09-07 | 重置次数展示 | 被后续验证记录取代 |
-| [energy-validation.md](energy-validation.md) | 2026-09-03 | 能耗优化验收与[测量数据](energy-measurements.json) | 测量对应旧版本 |
+| [energy-validation.md](energy-validation.md) | 2026-09-03 | 能耗优化验收与[测量数据](energy-measurements.json) | 测量对应旧版本，基准工具已退役 |
 | [validation-log-2026-10-31.md](validation-log-2026-10-31.md) | 2026-10-31 | 原验证索引中的逐轮回归、原生外观与项目归属证据 | 从当前索引导出 |
 | [validation-log-2026-11-01.md](validation-log-2026-11-01.md) | 2026-11-01 | API 参考费用实现、完整回归与界面焦点阻断 | 一次性源码快照，当前行为见使用指南 |
 | [api-cost-focus-investigation-2026-11-01.md](api-cost-focus-investigation-2026-11-01.md) | 2026-11-01 | API 费用焦点交接、中文六种原生外观和长列表滚动、锁屏原因确认 | 独立验收快照，保留后续补验边界 |
@@ -33,8 +33,6 @@
 | [task-source-warning-validation-2026-11-05.md](task-source-warning-validation-2026-11-05.md) | 2026-11-05 | 任务来源提示合并与键盘宿主焦点修复 | 对应当次源码快照，保留隔离与验收边界 |
 | [quota-status-dual-ring-validation-2026-11-05.md](quota-status-dual-ring-validation-2026-11-05.md) | 2026-11-05 | 额度双环、余量配色、任务数边框及冷却交互 | 对应当次候选与证据清单 |
 | [dsh-removal-validation.md](dsh-removal-validation.md) | 2026-11-05 | Codex 单来源清理及回归补漏 | DSH 支持退役，保留清理与验证边界 |
-
-能耗脚本本身仍在使用，方法见[开发文档](../development.zh-CN.md#能耗验证)。
 
 ## 已删除的退役资料
 

@@ -356,35 +356,6 @@
         }
       }
     },
-    "%lld completed-turn samples" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "variations" : {
-            "plural" : {
-              "one" : {
-                "stringUnit" : {
-                  "state" : "translated",
-                  "value" : "%lld completed-turn sample"
-                }
-              },
-              "other" : {
-                "stringUnit" : {
-                  "state" : "translated",
-                  "value" : "%lld completed-turn samples"
-                }
-              }
-            }
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "%lld 个已完成轮次样本"
-          }
-        }
-      }
-    },
     "%lld main tasks" : {
       "comment" : "Confirmed or unconfirmed main tasks in a project heading; excludes subagents and ancestor placeholders.",
       "extractionState" : "manual",
@@ -1745,23 +1716,6 @@
         }
       }
     },
-    "Input %@" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Input %@"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "输入 %@"
-          }
-        }
-      }
-    },
     "Key %u" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -2030,23 +1984,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "输出（含推理）"
-          }
-        }
-      }
-    },
-    "Output %@" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Output %@"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "输出 %@"
           }
         }
       }
