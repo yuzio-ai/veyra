@@ -240,8 +240,7 @@ class AppCleanupTests(unittest.TestCase):
             '(root/"cleaned").write_text("\\n".join(sys.argv[1:]))\n'
             'sys.exit(int((root/"cleanup-exit").read_text()))\n')
         for name in ('test_diagnostics.py', 'test_cleanup_app_copies.py',
-                     'test_local_verification.py', 'test_verification_retention.py',
-                     'test_measure_energy.py', 'verify_configuration.py'):
+                     'test_verification_retention.py', 'verify_configuration.py'):
             (scripts / name).write_text('import sys\nsys.exit(0)\n')
         fake = project / 'xcodebuild'
         derived = project / 'derived'

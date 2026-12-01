@@ -33,7 +33,7 @@ VEYRA_DERIVED_DATA_PATH=/tmp/veyra-tests ./scripts/test.sh
 
 前缀规则只匹配这条入口命令本身。`cd repo && … 2>&1 | tail -10` 会变成由 `cd`、入口命令和 `tail` 组成的复合命令，后两段不在任何窄范围规则里，因此每次都要人工授权；放宽到能匹配这种复合写法就等于放行任意 shell。工作目录由会话或 `workdir` 指定，日志由入口写入本次的 `build/local-verification/<时间戳>-<随机 ID>/`，失败信息本身带有日志路径，不需要外层管道裁剪。`--only-testing` 可重复，多个选择器在同一次 `test` 中传给 `test.sh`。
 
-`test` 复用 `test.sh`，串联 XCTest、隔离诊断、本地验证与应用副本清理回归、能耗脚本回归和配置检查。`previews menu|settings` 默认生成中英文固定数据预览，可用 `--language en|zh` 限定语言；需要新的 Debug 产物时只构建，不隐式运行 XCTest。`release-build` 复用 `build.sh`，检查无签名通用 Release 产物与辅助功能读取工具的 Swift 6 编译。普通 `build.sh` 与 `test.sh` 仍保留原有签名行为；自动入口使用 `--unsigned`。
+`test` 复用 `test.sh`，串联 XCTest、隔离诊断、应用副本清理回归和配置检查。`previews menu|settings` 默认生成中英文固定数据预览，可用 `--language en|zh` 限定语言；需要新的 Debug 产物时只构建，不隐式运行 XCTest。`release-build` 复用 `build.sh`，检查无签名通用 Release 产物与辅助功能读取工具的 Swift 6 编译。普通 `build.sh` 与 `test.sh` 仍保留原有签名行为；自动入口使用 `--unsigned`。
 
 派生数据与互斥锁位于 `/private/tmp/veyra-local-verification/<仓库路径哈希>/`，避开 Documents 的测试运行器限制。每次实际执行都在 `build/local-verification/<UTC 时间与随机 ID>/` 保留独立日志和 `result.json`。并发调用直接失败，不视为通过。收到 SIGINT、SIGTERM 或执行超时时，入口先终止工作进程组并回收直接子进程，再释放互斥锁；中断结果记为失败，不保存本次成功缓存。清理期间重复终止信号不会跳过回收。固定入口不接受任意派生目录、Xcode 参数或可执行路径。
 
@@ -175,29 +175,7 @@ iconutil -c icns build/Veyra.iconset -o Veyra/AppIcon.icns
 
 ## 能耗验证
 
-能耗脚本使用临时的 1,000 条任务记录和模拟 Codex 可执行文件，预热后测量主进程 CPU 与包含已回收子进程的生命周期 CPU。报告中的 CPU 时间不能换算为瓦数、耗电量或续航。
-
-```sh
-python3 scripts/measure_energy.py \
-  --app build/Build/Products/Release/Veyra.app/Contents/MacOS/Veyra \
-  --scenario idle --output build/energy/idle.json
-
-python3 scripts/measure_energy.py \
-  --app build/Build/Products/Release/Veyra.app/Contents/MacOS/Veyra \
-  --scenario active --output build/energy/active.json
-
-python3 scripts/measure_energy.py \
-  --app build/Build/Products/Release/Veyra.app/Contents/MacOS/Veyra \
-  --scenario panel --output build/energy/panel.json
-```
-
-脚本为 Codex 创建临时数据目录，不继承真实数据目录或账号环境变量。预检和测量进程均通过 `-codexHome`、`-codexExecutable` 显式覆盖已保存的手动路径，不修改用户原有设置。测量进程使用 `--energy-benchmark`，关闭更新检查与全局快捷键。诊断预检必须确认应用支持此隔离模式；旧构建会明确失败，需先重新构建。
-
-进程创建后立即注册清理。就绪等待与退出等待均有时限；测量进程忽略 SIGTERM 时会升级为 SIGKILL，并通过非阻塞 `wait4` 保留生命周期 CPU 统计。预检中断、启动失败、采样失败及脚本收到 SIGINT/SIGTERM 时也会回收子进程。测量进程提前退出会报错，不生成本次结果；测量秒数必须为正数。
-
-离线回归 `python3 -I -B scripts/test_measure_energy.py` 由 `test.sh` 一同执行。除隔离与参数检查外，还使用真实子进程运行脚本主流程，覆盖正常完成（测量子进程忽略 SIGTERM）、编译超时、就绪超时、预检失败、启动失败、采样失败、提前退出、SIGINT、SIGTERM 和输出失败，并检查全部子进程已回收、临时夹具已清理。
-
-`active` 和 `panel` 场景包含三个持有真实文件句柄的模拟运行任务，并持续追加用量。`panel` 使用相同内容的原生调试窗口，不能替代真实菜单的玻璃与交互验收。脚本会先用目标应用的诊断确认运行任务数；夹具位于忽略的 `build/` 临时目录，结束后清理。测试方法、实测结果和限制见[能耗优化验收记录](history/energy-validation.md)，结构化汇总见 [energy-measurements.json](history/energy-measurements.json)。
+专项能耗基准测试脚本已从仓库移除；历史测试方法、实测结果与限制见[能耗优化验收记录](history/energy-validation.md)和 [energy-measurements.json](history/energy-measurements.json)。应用仍保留 `--energy-benchmark` 隔离启动参数及诊断标记。
 
 
 ### 设置与菜单验证
