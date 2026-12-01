@@ -19,6 +19,8 @@ struct TaskProjectContext: Sendable {
 
 /// Decode only project fields. Other desktop state is neither retained nor logged.
 private struct DesktopProjectState: Decodable {
+    static let hostKey = CodingUserInfoKey(rawValue: "veyra.projectMigrationHost")!
+
     struct Project: Decodable {
         let id: String
         let name: String
@@ -35,7 +37,7 @@ private struct DesktopProjectState: Decodable {
     var projectless: Set<String> = []
     var membershipHosts: [String: String] = [:]
     var aliases: [String: [String: String]] = [:]
-    var migrations: [String: Migration] = [:]
+    var migration: Migration?
 
     enum CodingKeys: String, CodingKey {
         case projects = "local-projects"
@@ -44,6 +46,15 @@ private struct DesktopProjectState: Decodable {
         case membershipHosts = "thread-project-membership-host-ids"
         case aliases = "app-server-project-id-by-legacy-project-id-by-host"
         case migrations = "app-server-projects-migration-by-host"
+        case rendererOwner = "electron-renderer-content-owner"
+    }
+
+    private struct MigrationKey: CodingKey {
+        let stringValue: String
+        var intValue: Int? { nil }
+
+        init(stringValue: String) { self.stringValue = stringValue }
+        init?(intValue: Int) { return nil }
     }
 
     init() {}
@@ -54,7 +65,20 @@ private struct DesktopProjectState: Decodable {
         projectless = try container.decodeIfPresent(Set<String>.self, forKey: .projectless) ?? []
         membershipHosts = try container.decodeIfPresent([String: String].self, forKey: .membershipHosts) ?? [:]
         aliases = try container.decodeIfPresent([String: [String: String]].self, forKey: .aliases) ?? [:]
-        migrations = try container.decodeIfPresent([String: Migration].self, forKey: .migrations) ?? [:]
+
+        guard let host = decoder.userInfo[Self.hostKey] as? String else { return }
+        let keys = try decoder.container(keyedBy: MigrationKey.self)
+        var migrationKey = MigrationKey(stringValue: CodingKeys.migrations.rawValue)
+        if let owner = try? container.decode(String.self, forKey: .rendererOwner), !owner.isEmpty {
+            let scopedKey = MigrationKey(stringValue: "electron-owner-value:\(migrationKey.stringValue):\(owner)")
+            if keys.contains(scopedKey), try !keys.decodeNil(forKey: scopedKey) { migrationKey = scopedKey }
+        }
+        // Other hosts can have incompatible records while this host's migration is valid.
+        if keys.contains(migrationKey), try !keys.decodeNil(forKey: migrationKey) {
+            let records = try keys.nestedContainer(keyedBy: MigrationKey.self, forKey: migrationKey)
+            let key = MigrationKey(stringValue: host)
+            if records.contains(key) { migration = try records.decode(Migration.self, forKey: key) }
+        }
     }
 }
 
@@ -73,13 +97,16 @@ final class TaskProjectContextReader {
             databaseCache.reset(); desktopStamp = nil; desktop = DesktopProjectState()
             desktopReadFailed = false; lastHome = home
         }
+        let host = "local:" + home.path
         let url = home.appendingPathComponent(".codex-global-state.json")
         let attributes = try? FileManager.default.attributesOfItem(atPath: url.path)
         let modified = (attributes?[.modificationDate] as? Date)?.timeIntervalSince1970 ?? 0
         let stamp = attributes.map { "\($0[.systemFileNumber] ?? 0):\(modified):\($0[.size] ?? 0)" } ?? "missing"
         if desktopStamp != stamp {
             desktopReads += 1
-            let decoded = (try? Data(contentsOf: url)).flatMap { try? JSONDecoder().decode(DesktopProjectState.self, from: $0) }
+            let decoder = JSONDecoder()
+            decoder.userInfo[DesktopProjectState.hostKey] = host
+            let decoded = (try? Data(contentsOf: url)).flatMap { try? decoder.decode(DesktopProjectState.self, from: $0) }
             desktop = decoded ?? DesktopProjectState()
             desktopReadFailed = attributes != nil && decoded == nil
             desktopStamp = stamp
@@ -88,8 +115,7 @@ final class TaskProjectContextReader {
         if let url = SQLiteReader.database(named: "state", in: home) {
             databaseProjects = (try? databaseCache.load(url: url, query: Self.readProjects).value) ?? []
         } else { databaseCache.reset() }
-        let host = "local:" + home.path
-        let migration = desktop.migrations[host]
+        let migration = desktop.migration
         var context = TaskProjectContext()
         context.desktopStateUnreadable = desktopReadFailed
         context.aliases = desktop.aliases[host] ?? [:]

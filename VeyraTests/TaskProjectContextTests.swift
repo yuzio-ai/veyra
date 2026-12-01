@@ -53,6 +53,67 @@ final class TaskProjectContextTests: XCTestCase {
         XCTAssertTrue(reader.read(home: fixture.home).projects.isEmpty, "Do not resurrect deleted migrated projects from legacy state")
     }
 
+    func testActiveOwnerMigrationUsesRenamedCatalogAndKeepsPendingAssignments() async throws {
+        let fixture = try SQLiteFixture()
+        try database(fixture)
+        let host = "local:" + fixture.home.path
+        let migrationKey = "app-server-projects-migration-by-host"
+        let activeKey = "electron-owner-value:\(migrationKey):current"
+        let inactiveKey = "electron-owner-value:\(migrationKey):previous"
+        var desktop: [String: Any] = [
+            "electron-renderer-content-owner": "current",
+            "local-projects": ["old": ["id": "old", "name": "Old Name", "rootPaths": ["/old-repo"]]],
+            "thread-project-assignments": [
+                "moved": ["projectKind": "local", "projectId": "deleted"],
+                "pending": ["projectKind": "local", "projectId": "old"]
+            ],
+            "app-server-project-id-by-legacy-project-id-by-host": [host: ["old": "new"]],
+            migrationKey: [host: ["projectsMigrated": false, "threadAssignmentsMigrated": true]],
+            activeKey: [
+                host: ["projectsMigrated": true, "threadAssignmentsMigrated": false,
+                       "pendingThreadAssignmentIds": ["pending"]],
+                "remote:other": NSNull()
+            ],
+            inactiveKey: [host: ["projectsMigrated": false, "threadAssignmentsMigrated": false]]
+        ]
+        let stateURL = fixture.home.appendingPathComponent(".codex-global-state.json")
+        func writeState() throws {
+            try JSONSerialization.data(withJSONObject: desktop).write(to: stateURL, options: .atomic)
+        }
+        func task(_ id: String, path: String) -> TaskSnapshot {
+            TaskSnapshot(id: id, title: id, model: nil, source: .desktop, parentID: nil,
+                         startedAt: nil, updatedAt: .now, tokens: TokenUsage(), activity: .running,
+                         workingDirectory: path)
+        }
+        let reader = TaskProjectContextReader()
+        let resolver = TaskProjectResolver()
+        let renamed = TaskProject(id: "new", name: "Database", roots: ["/repo", "/second"])
+        try writeState()
+        var context = reader.read(home: fixture.home)
+        XCTAssertEqual(context.project("old"), renamed)
+        let result = await resolver.resolve(tasks: [task("moved", path: "/repo"), task("pending", path: "/old-repo"),
+                                                    task("old-path", path: "/old-repo")],
+                                            ancestors: [], context: context, now: .now)
+        XCTAssertEqual(result.tasks.map(\.projectAssignment), [.project(renamed), .project(renamed), .unavailable])
+
+        desktop["electron-renderer-content-owner"] = "previous"
+        try writeState()
+        context = reader.read(home: fixture.home)
+        XCTAssertEqual(context.project("new")?.primaryRoot, "/old-repo")
+        XCTAssertFalse(context.assignmentsMigrated(for: "moved"))
+
+        desktop["electron-renderer-content-owner"] = "unmatched"
+        try writeState()
+        context = reader.read(home: fixture.home)
+        XCTAssertEqual(context.project("new")?.primaryRoot, "/old-repo")
+        XCTAssertTrue(context.assignmentsMigrated(for: "moved"))
+
+        desktop["electron-renderer-content-owner"] = "current"
+        desktop[activeKey] = [host: NSNull()]
+        try writeState()
+        XCTAssertTrue(reader.read(home: fixture.home).desktopStateUnreadable)
+    }
+
     func testFileCacheAtomicReplacementParseFailureRecoveryAndHomeSwitch() throws {
         let first = try SQLiteFixture(), second = try SQLiteFixture()
         let reader = TaskProjectContextReader()
