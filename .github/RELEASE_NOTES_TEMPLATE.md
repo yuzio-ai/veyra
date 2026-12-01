@@ -3,7 +3,7 @@ Release notes — canonical template (pinned style).
 
 The structure is fixed so every release body looks the same:
 
-  - language order follows LANGUAGES in .github/release-notes.conf;
+  - language order: English first, then 简体中文;
   - heading levels: ## for a language, ### for a section — nothing deeper;
   - one vocabulary per language for sections, always in the order listed below:
       New / 新增                Changed / 变更
@@ -12,20 +12,17 @@ The structure is fixed so every release body looks the same:
       Requirements / 系统要求   Installation / 安装   (both required)
   - Requirements / Installation, the language anchors, and the trailing
     changelog line are boilerplate: keep them verbatim.
-  - the asset is always called {{ASSET}} (the release asset has no version).
+  - the asset is always called Veyra.zip (the release asset has no version).
 
-{{PRODUCT}}, {{VERSION}}, {{ASSET}} and {{CHANGELOG_URL}} are substituted by
-scripts/render-release-notes.sh; {{ONE_LINE_SUMMARY}} / {{一句话概述}} you fill
-in by hand.
+Copy this template to docs/releases/v<VERSION>.md and substitute {{PRODUCT}} (Veyra),
+{{VERSION}}, {{ASSET}} (Veyra.zip), {{CHANGELOG_URL}}, and {{ONE_LINE_SUMMARY}} /
+{{一句话概述}} by hand.
 
 Workflow:
 
-    scripts/render-release-notes.sh 1.2.0      # write <NOTES_DIR>/v1.2.0.md
+    cp .github/RELEASE_NOTES_TEMPLATE.md docs/releases/v1.2.0.md
     # fill in the prose, delete the sections you do not need
-    scripts/check-release-notes.sh <NOTES_DIR>/v1.2.0.md
-    gh release create v1.2.0 {{ASSET}} --title v1.2.0 --notes-file <NOTES_DIR>/v1.2.0.md
-
-scripts/check-release-notes.sh enforces all of the above; run it before every publish.
+    gh release create v1.2.0 Veyra.zip --title v1.2.0 --notes-file docs/releases/v1.2.0.md
 -->
 
 <a href="#english">English</a> | <a href="#简体中文">简体中文</a>

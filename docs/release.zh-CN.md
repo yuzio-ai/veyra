@@ -56,12 +56,11 @@
 
 更新 target build settings 中的 `MARKETING_VERSION` 和 `CURRENT_PROJECT_VERSION`（General 标签页或直接编辑 `project.pbxproj`）；标准 Info.plist key 由 Xcode 生成，`Info.plist` 只保留特殊 key，不再写入版本号。版本必须在 Archive 前确定。
 
-在创建发布标签前生成并填写双语发布说明，将其与发布源码一同提交。以下 `1.4.0` 为示例版本；删除未使用的小节和所有写作提示后运行检查器：
+在创建发布标签前基于 [.github/RELEASE_NOTES_TEMPLATE.md](../.github/RELEASE_NOTES_TEMPLATE.md) 复制并填写双语发布说明，将其与发布源码一同提交。以下 `1.4.0` 为示例版本；手工替换占位符，并删除未使用的小节和所有 `<!-- -->` 写作提示：
 
 ```sh
-scripts/render-release-notes.sh 1.4.0
+cp .github/RELEASE_NOTES_TEMPLATE.md docs/releases/v1.4.0.md
 # 编辑 docs/releases/v1.4.0.md
-scripts/check-release-notes.sh docs/releases/v1.4.0.md
 ```
 
 正文格式及附件名遵循[发布说明规范](release-notes-convention.md)，不另写独立模板。
@@ -230,7 +229,7 @@ git ls-remote origin refs/tags/v1.4.0 'refs/tags/v1.4.0^{}'
 5. 先保存草稿并检查附件、标签及说明；正式稳定版不勾选 **This is a pre-release**，需要时设置为最新版本。
 6. 确认无误后点击 **Publish release**。启用不可变 Release 的仓库应在发布前上传齐所有附件，因为发布后附件和标签会受到锁定保护。[GitHub：管理 Release](https://docs.github.com/en/repositories/releasing-projects-on-github/managing-releases-in-a-repository)
 
-发布说明以 [.github/RELEASE_NOTES_TEMPLATE.md](../.github/RELEASE_NOTES_TEMPLATE.md) 为唯一模板，附件名由 [.github/release-notes.conf](../.github/release-notes.conf) 的 `ASSET_NAME` 规定。保留双语结构，发布前运行 `scripts/check-release-notes.sh docs/releases/v1.4.0.md`。签名、公证和校验值只填写已经验证的事实。完整规则见[发布说明规范](release-notes-convention.md)。
+发布说明以 [.github/RELEASE_NOTES_TEMPLATE.md](../.github/RELEASE_NOTES_TEMPLATE.md) 为模板，附件名固定为 `Veyra.zip`。保留双语结构，发布前对照模板手工核对标题层级、链接 tag 与无多余占位符。签名、公证和校验值只填写已经验证的事实。完整规则见[发布说明规范](release-notes-convention.md)。
 
 如果改由 Codex 操作，应给出完整授权，例如：
 
