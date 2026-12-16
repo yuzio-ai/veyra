@@ -32,6 +32,18 @@ class VerificationRetentionTests(unittest.TestCase):
         directories.start()
         self.addCleanup(directories.stop)
 
+    def test_menu_starts_with_native_focus_checks_and_preserves_layout_scope(self):
+        def steps(*args):
+            options = verifier.arguments(['previews', *args])
+            return [name for name, _, _ in verifier.commands(options, self.output)]
+
+        native = steps('menu', '--native-only')
+        self.assertEqual(len(set(native)), 6)
+        self.assertTrue(all(name.startswith('native-menu-') for name in native))
+        self.assertEqual(steps('menu'), native + ['previews-en', 'previews-zh'])
+        self.assertEqual(steps('menu', '--language', 'zh'), native + ['previews-zh'])
+        self.assertEqual(steps('settings'), ['previews-en', 'previews-zh'])
+
     def test_prune_keeps_recent_runs_and_full_test_and_release_evidence(self):
         runs = [self.output / f'20261101T00000{index}Z-00000000' for index in range(7)]
         for path in runs:

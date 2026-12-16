@@ -346,12 +346,9 @@ def commands(options, output):
                                      str(ROOT / 'scripts/accessibility_snapshot.swift'), '-o', str(STATE / 'accessibility-snapshot')], 120)]
     if options.mode == 'previews':
         locales = ('en', 'zh') if options.language == 'both' else (options.language,)
-        extra = ['--preview-settings-only', '--exercise-settings'] if options.target == 'settings' else []
-        plan = [('previews-' + locale, gui_preview_command(
-                    ['--render-previews', str(output / locale)] + extra + language(locale), 'previews-' + locale, output), 300)
-                for locale in locales]
-        if options.native_only:
-            plan = []
+        # Start the focus host before layout fixtures can hand foreground activation
+        # back to another app on exit. Full and native-only runs use the same order.
+        plan = []
         if options.target == 'menu':
             # Fixed fixture popovers only: no live launch, real Codex home, global hotkey, or network.
             for style in ('light', 'dark', 'light-increased', 'dark-increased', 'light-opaque', 'dark-opaque'):
@@ -362,6 +359,12 @@ def commands(options, output):
                 if style.endswith('-opaque'):
                     command.append('--preview-reduce-transparency')
                 plan.append(('native-menu-' + style, command, 40))
+        if not options.native_only:
+            extra = ['--preview-settings-only', '--exercise-settings'] if options.target == 'settings' else []
+            for locale in locales:
+                name = 'previews-' + locale
+                arguments = ['--render-previews', str(output / locale)] + extra + language(locale)
+                plan.append((name, gui_preview_command(arguments, name, output), 300))
         return plan
     if options.mode == 'launch':
         return [('launch', ['/usr/bin/open', '-n', str(app('Release')), '--args'] + language(options.language), 30)]
