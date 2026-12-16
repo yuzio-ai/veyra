@@ -4,7 +4,8 @@ Veyra is a Swift 6/SwiftUI macOS menu bar app monitoring Codex quotas and local 
 
 ## Project Structure & Module Organization
 
-- `Veyra/App/`: app entry point, views, observable state, settings, diagnostics, and previews.
+- `Veyra/App/`: app entry point, views, observable state, settings, and native UI support.
+- `Veyra/Development/`: diagnostics, previews, and interaction fixtures in the existing application target.
 - `Veyra/Core/`: models, quota RPC client, read-only SQLite/JSONL readers, process evidence, and panel sizing.
 - `VeyraTests/`: XCTest suites for core behavior and sizing.
 - `assets/brand/`: source SVG artwork; `Veyra/Resources/` and `Veyra/AppIcon.icns`: generated app assets.
