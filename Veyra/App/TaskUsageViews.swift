@@ -66,6 +66,7 @@ struct TaskContextUsageView: View {
 private struct StatisticsRequest: Equatable {
     let taskID: String
     let source: TaskAPICostSource?
+    let hasFixture: Bool
     let updatedAt: Date
     let tokens: TokenUsage
     let active: Bool
@@ -85,10 +86,13 @@ struct TaskSessionStatisticsView: View {
     @State private var loaded: (request: StatisticsRequest, value: TaskSessionStatistics)?
 
     private var request: StatisticsRequest {
-        StatisticsRequest(taskID: taskID, source: source, updatedAt: updatedAt, tokens: tokens, active: panelActive)
+        StatisticsRequest(taskID: taskID, source: source, hasFixture: fixture != nil,
+                          updatedAt: updatedAt, tokens: tokens, active: panelActive)
     }
     private var statistics: TaskSessionStatistics? {
-        fixture ?? loaded.flatMap { $0.request == request ? $0.value : nil }
+        if let fixture { return fixture }
+        if source == .unreadable { return TaskSessionStatistics(historyUnreadable: true) }
+        return loaded.flatMap { $0.request == request ? $0.value : nil }
     }
     private var explanationStatistics: TaskSessionStatistics? {
         statistics ?? loaded.flatMap {
@@ -122,7 +126,11 @@ struct TaskSessionStatisticsView: View {
         .accessibilityIdentifier("monitor.session-statistics.\(taskID)")
         .task(id: request) {
             let current = request
-            guard fixture == nil, current.active, case .codex(let url) = current.source else { return }
+            guard !current.hasFixture, case .codex(let url) = current.source else { loaded = nil; return }
+            if let previous = loaded?.request, previous.taskID != current.taskID || previous.source != current.source {
+                loaded = nil
+            }
+            guard current.active else { return }
             let value: TaskSessionStatistics
             do { value = try await readStatistics(url, current.taskID) }
             catch is CancellationError { return }

@@ -26,6 +26,7 @@ struct TaskAPICostView: View {
 
     private var estimate: TaskAPICostEstimate? {
         if case .recorded(let value) = task.apiCostSource { return value }
+        if task.apiCostSource == .unreadable { return TaskAPICostEstimate(issues: [.historyUnreadable]) }
         if task.apiCostSource == nil { return TaskAPICostEstimate(issues: [.missingUsage]) }
         return loaded.flatMap { $0.request == request ? $0.estimate : nil }
     }
@@ -64,7 +65,11 @@ struct TaskAPICostView: View {
         .accessibilityIdentifier("monitor.api-cost.\(task.id)")
         .task(id: request) {
             let current = request
-            guard current.active, case .codex(let url) = current.source else { return }
+            guard case .codex(let url) = current.source else { loaded = nil; return }
+            if let previous = loaded?.request, previous.taskID != current.taskID || previous.source != current.source {
+                loaded = nil
+            }
+            guard current.active else { return }
             let result: TaskAPICostEstimate
             do {
                 result = try await readEstimate(url, current.tokens)

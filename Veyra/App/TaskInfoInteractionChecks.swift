@@ -201,15 +201,15 @@ enum TaskInfoInteractionChecks {
                 parentID: nil, startedAt: nil, updatedAt: PreviewSupport.referenceDate.addingTimeInterval(Double(revision)),
                 tokens: TokenUsage(total: Int64(revision)), activity: .running, apiCostSource: .codex(url ?? source))
         }
-        func root(_ task: TaskSnapshot) -> some View {
+        func root(_ task: TaskSnapshot, active: Bool = true) -> some View {
             VStack {
                 TaskAPICostView(task: task, readEstimate: { _, _ in try await costs.read() })
                 TaskSessionStatisticsView(taskID: task.id, source: task.apiCostSource,
-                    updatedAt: task.updatedAt, tokens: task.tokens, fixture: nil,
+                    updatedAt: task.updatedAt, tokens: task.tokens, fixture: task.sessionStatistics,
                     readStatistics: { _, _ in try await timings.read() })
             }
             .padding(16).frame(width: 360)
-            .environment(\.taskInfoPresenter, presenter).environment(\.monitorPanelActive, true)
+            .environment(\.taskInfoPresenter, presenter).environment(\.monitorPanelActive, active)
         }
         let host = NSHostingView(rootView: root(task(1)))
         let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: 360, height: 160),
@@ -243,6 +243,18 @@ enum TaskInfoInteractionChecks {
         let updated = TaskAPICostEstimate(lines: [TaskAPICostLine(model: "fixture-model", amountUSD: 2)])
         let statistics = TaskSessionStatistics(toolMilliseconds: 1_000, meanTTFTMilliseconds: 1_000, ttftSampleCount: 7)
         let updatedStatistics = TaskSessionStatistics(toolMilliseconds: 2_000, meanTTFTMilliseconds: 2_000, ttftSampleCount: 11)
+        // Enter and leave with the cost explanation open.
+        func finishRecovery() async throws {
+            await costs.finish(estimate); await timings.finish(statistics)
+            try await settle()
+            let model = TaskInfoDetail(label: "fixture-model", value: TaskAPICostText.amount(estimate.lines.first))
+            try expect(presenter.content?.details.contains(model) == true && presenter.content?.isUpdating == false,
+                       "recovered history publishes the new estimate")
+            try open("first-token"); try await settle()
+            try expect(presenter.content?.paragraphs.contains(TaskSessionText.basedOn(7)) == true
+                && presenter.content?.isUpdating == false, "recovered history publishes the new samples")
+            try open("api-cost"); try await settle()
+        }
         try await waitForReads()
         try open("api-cost"); try await settle()
         try expect(presenter.content?.paragraphs.contains(L10n.text("Calculating…")) == true,
@@ -283,7 +295,52 @@ enum TaskInfoInteractionChecks {
         try await waitForReads()
         await costs.finish(estimate); await timings.finish(statistics)
         try await settle()
-        host.rootView = root(task(5, url: directory.appendingPathComponent("other-unused-source.jsonl")))
+        var unreadable = task(4)
+        unreadable.apiCostSource = .unreadable
+        host.rootView = root(unreadable)
+        try await settle()
+        try expect(presenter.content?.paragraphs.contains(TaskAPICostIssue.historyUnreadable.text) == true
+            && presenter.content?.details.count == 1, "unreadable history replaces cost without a URL")
+        try open("first-token"); try await settle()
+        try expect(presenter.content?.paragraphs.contains(TaskSessionText.basedOn(0)) == true,
+                   "unreadable history replaces timing without a URL")
+        var preview = unreadable
+        preview.sessionStatistics = updatedStatistics
+        host.rootView = root(preview)
+        try await settle()
+        try expect(presenter.content?.paragraphs.contains(TaskSessionText.basedOn(11)) == true,
+                   "explicit timing fixture supplies its own samples")
+        let pending = await (costs.pendingCount, timings.pendingCount)
+        try expect(pending == (0, 0), "unreadable history triggers no detail reads")
+        host.rootView = root(task(4))
+        try await waitForReads(); try await settle()
+        try expect(presenter.content?.paragraphs.contains(L10n.text("Timing samples unavailable")) == true,
+                   "restored history waits for fresh samples")
+        try open("api-cost"); try await settle()
+        try expect(presenter.content?.paragraphs.contains(L10n.text("Calculating…")) == true,
+                   "restored history waits for a fresh estimate")
+        try await finishRecovery()
+
+        let otherSource = directory.appendingPathComponent("other-unused-source.jsonl")
+        for intermediate in [unreadable, task(4, url: otherSource), task(4, id: "other-task")] {
+            let before = await (costs.readCount, timings.readCount)
+            for hidden in [task(4), intermediate, task(4)] {
+                host.rootView = root(hidden, active: false)
+                try await settle()
+            }
+            let after = await (costs.readCount, timings.readCount)
+            try expect(before == after && presenter.shownIdentifier == nil, "hidden panel stays idle")
+            host.rootView = root(task(4))
+            try await waitForReads(); try await settle()
+            try open("first-token"); try await settle()
+            try expect(presenter.content?.paragraphs.contains(L10n.text("Timing samples unavailable")) == true
+                && presenter.content?.isUpdating == false, "hidden change clears timing samples")
+            try open("api-cost"); try await settle()
+            try expect(presenter.content?.paragraphs.contains(L10n.text("Calculating…")) == true
+                && presenter.content?.details.isEmpty == true, "hidden change clears cost estimate")
+            try await finishRecovery()
+        }
+        host.rootView = root(task(5, url: otherSource))
         try await waitForReads(); try await settle()
         try expect(presenter.content?.details.isEmpty == true && presenter.content?.isUpdating == false,
                    "source change drops previous cost explanation")
@@ -305,7 +362,9 @@ enum TaskInfoInteractionChecks {
         try await settle()
         try JSONSerialization.data(withJSONObject: ["fixtureOnly": true,
             "passed": ["initial-loading", "cost-refresh-retention", "cost-refresh-replacement",
-                       "timing-refresh-retention", "failure-replacement", "source-isolation", "task-isolation"]],
+                       "timing-refresh-retention", "failure-replacement", "unreadable-recovery",
+                       "source-isolation", "task-isolation", "recovery-results", "timing-fixture",
+                       "inactive-unreadable", "inactive-source-change", "inactive-task-change"]],
             options: [.prettyPrinted, .sortedKeys])
             .write(to: directory.appendingPathComponent("task-info-refresh-checks.json"))
     }
@@ -314,8 +373,10 @@ enum TaskInfoInteractionChecks {
 private actor TaskInfoFixtureReader<Value: Sendable> {
     private var pending: [UUID: CheckedContinuation<Value, Error>] = [:]
     var pendingCount: Int { pending.count }
+    private(set) var readCount = 0
 
     func read() async throws -> Value {
+        readCount += 1
         try Task.checkCancellation()
         let id = UUID()
         return try await withTaskCancellationHandler {
