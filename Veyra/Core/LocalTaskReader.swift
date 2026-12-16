@@ -1,5 +1,31 @@
 import Foundation
 
+/// Retain only the fields used by monitoring, never the decoded source tree.
+private struct ThreadSourceMetadata: Sendable {
+    let parentID: String?
+    let agentPath: String?
+    let agentNickname: String?
+    let agentRole: String?
+    let isInternal: Bool
+
+    init(source: String, model: String?, decode: (Data) throws -> JSONValue) {
+        let review = model?.hasPrefix("codex-auto-review") == true
+        guard !review, !source.isEmpty, source != "cli", source != "exec",
+              let value = try? decode(Data(source.utf8)) else {
+            isInternal = review
+            parentID = nil; agentPath = nil; agentNickname = nil; agentRole = nil
+            return
+        }
+        let agent = value["subagent"]
+        isInternal = agent["other"].string != nil
+        let spawn = agent["thread_spawn"]
+        parentID = TaskText.nonempty(spawn["parent_thread_id"].string)
+        agentPath = TaskText.nonempty(spawn["agent_path"].string)
+        agentNickname = TaskText.nonempty(spawn["agent_nickname"].string)
+        agentRole = TaskText.nonempty(spawn["agent_role"].string)
+    }
+}
+
 struct ThreadMetadata: Sendable {
     let id: String
     let title: String
@@ -15,29 +41,62 @@ struct ThreadMetadata: Sendable {
     var workingDirectory: String?
     var projectID: String?
     var originator: String?
-    private var spawn: JSONValue {
-        guard let data = source.data(using: .utf8), let value = try? JSONValue.decode(data) else { return .null }
-        return value["subagent"]["thread_spawn"]
+    private let parsed: ThreadSourceMetadata
+
+    init(id: String, title: String, rolloutPath: String, model: String?, source: String,
+         updatedAt: Date, tokens: Int64?, archived: Bool = false, storedAgentPath: String? = nil,
+         storedAgentNickname: String? = nil, storedAgentRole: String? = nil, workingDirectory: String? = nil,
+         projectID: String? = nil, originator: String? = nil,
+         decodeSource: (Data) throws -> JSONValue = JSONValue.decode) {
+        self.id = id; self.title = title; self.rolloutPath = rolloutPath
+        self.model = model; self.source = source; self.updatedAt = updatedAt; self.tokens = tokens
+        self.archived = archived; self.storedAgentPath = storedAgentPath
+        self.storedAgentNickname = storedAgentNickname; self.storedAgentRole = storedAgentRole
+        self.workingDirectory = workingDirectory; self.projectID = projectID; self.originator = originator
+        parsed = ThreadSourceMetadata(source: source, model: model, decode: decodeSource)
     }
-    var parentID: String? {
-        TaskText.nonempty(spawn["parent_thread_id"].string)
-    }
-    var agentPath: String? { TaskText.nonempty(storedAgentPath) ?? TaskText.nonempty(spawn["agent_path"].string) }
-    var agentNickname: String? { TaskText.nonempty(storedAgentNickname) ?? TaskText.nonempty(spawn["agent_nickname"].string) }
-    var agentRole: String? { TaskText.nonempty(storedAgentRole) ?? TaskText.nonempty(spawn["agent_role"].string) }
+
+    var isInternal: Bool { parsed.isInternal }
+    var parentID: String? { parsed.parentID }
+    var agentPath: String? { TaskText.nonempty(storedAgentPath) ?? parsed.agentPath }
+    var agentNickname: String? { TaskText.nonempty(storedAgentNickname) ?? parsed.agentNickname }
+    var agentRole: String? { TaskText.nonempty(storedAgentRole) ?? parsed.agentRole }
     var displayTitle: String { TaskText.title(title, id: id, parentID: parentID, agentPath: agentPath, nickname: agentNickname) }
     var reference: TaskReference {
         TaskReference(id: id, title: displayTitle, parentID: parentID,
                       workingDirectory: workingDirectory, projectID: projectID, source: taskSource)
     }
-    var isInternal: Bool {
-        if model?.hasPrefix("codex-auto-review") == true { return true }
-        guard let data = source.data(using: .utf8), let value = try? JSONValue.decode(data) else { return false }
-        return value["subagent"]["other"].string != nil
-    }
     var taskSource: TaskSource {
         if parentID != nil { return .subtask }
         return ["cli", "exec"].contains(source) ? .cli : .desktop
+    }
+}
+
+/// All derived indexes share the lifetime of the successful SQLite query.
+struct ThreadMetadataSnapshot: Sendable {
+    private(set) var threads: [ThreadMetadata] = []
+    private var threadIndexByID: [String: Int] = [:]
+    private(set) var originPaths: Set<String> = []
+    private(set) var retainedPaths: Set<String> = []
+
+    init(capacity: Int) {
+        threads.reserveCapacity(capacity)
+        threadIndexByID.reserveCapacity(capacity)
+        retainedPaths.reserveCapacity(capacity)
+    }
+
+    mutating func append(_ thread: ThreadMetadata) {
+        guard !thread.isInternal else { return }
+        if threadIndexByID[thread.id] == nil { threadIndexByID[thread.id] = threads.count }
+        threads.append(thread)
+        retainedPaths.insert(thread.rolloutPath)
+        if !thread.archived && thread.originator == nil && thread.parentID == nil {
+            originPaths.insert(thread.rolloutPath)
+        }
+    }
+
+    subscript(id: String) -> ThreadMetadata? {
+        threadIndexByID[id].map { threads[$0] }
     }
 }
 
@@ -111,7 +170,9 @@ enum TaskResolver {
 actor LocalTaskReader {
     private var rollouts = RolloutReader()
     private var lastHome: URL?
-    private let metadataCache = SQLiteReadCache<[ThreadMetadata]>()
+    private var readRevision: UInt64 = 0
+    private(set) var metadataBuildCount = 0
+    private let metadataCache = SQLiteReadCache<ThreadMetadataSnapshot>()
     private let historyCache = SQLiteReadCache<[String: TurnBoundary]>()
     private let now: @Sendable () -> Date
     private let collectEvidence: @Sendable (URL) async -> ProcessEvidence
@@ -128,6 +189,8 @@ actor LocalTaskReader {
 
     func fetch(home: URL) async throws -> TaskReadResult {
         let checkedAt = now()
+        readRevision &+= 1
+        let revision = readRevision
         if lastHome != home {
             rollouts = RolloutReader(); lastHome = home
             metadataCache.reset(); historyCache.reset()
@@ -153,11 +216,17 @@ actor LocalTaskReader {
             }
             throw LocalTaskReadFailure.databaseMissing
         }
-        let evidence = await collectEvidence(home)
+        // Only the evidence collection leaves this actor. Both SQLite caches
+        // remain confined here and finish reading before the first suspension.
+        async let pendingEvidence = collectEvidence(home)
         metrics.processCollections = 1
         let loaded = try metadataCache.load(url: stateURL, query: Self.readMetadata)
         let metadata = loaded.value
         metrics.metadataQueries = loaded.queried ? 1 : 0
+        if loaded.queried {
+            metadataBuildCount += 1
+            rollouts.keepOnly(paths: metadata.retainedPaths)
+        }
         var turns: [String: TurnBoundary] = [:]
         var historyUnavailable = false
         if let historyURL = SQLiteReader.database(named: "thread_history", in: home) {
@@ -168,12 +237,15 @@ actor LocalTaskReader {
             } catch { historyUnavailable = true }
         } else { historyCache.reset() }
 
+        let evidence = await pendingEvidence
+        // A reentrant fetch may have replaced the snapshot and its rollout cursors.
+        guard revision == readRevision else { throw CancellationError() }
+        try Task.checkCancellation()
         var tasks: [TaskSnapshot] = [], unreadable = false
-        var readPaths: [String: RolloutState] = [:]
-        let originPaths = Set(metadata.filter { !$0.archived && $0.originator == nil && $0.parentID == nil }.map(\.rolloutPath))
         let recent = checkedAt.addingTimeInterval(-TaskResolver.recentActivityWindow)
+        var readPaths: [String: RolloutState] = [:]
         // Task reads go first so a shared path is never tail-read and then reopened.
-        for thread in metadata where !thread.archived {
+        for thread in metadata.threads where !thread.archived {
             let hasProcess = evidence.matches(threadID: thread.id, path: thread.rolloutPath)
             let stored = turns[thread.id]
             guard hasProcess || stored?.isRunning == true || (stored == nil && thread.updatedAt > recent) else { continue }
@@ -183,11 +255,13 @@ actor LocalTaskReader {
                 else {
                     rollout = try rollouts.read(URL(fileURLWithPath: thread.rolloutPath),
                                                 requireBoundary: stored == nil,
-                                                readOriginator: originPaths.contains(thread.rolloutPath))
+                                                readOriginator: metadata.originPaths.contains(thread.rolloutPath))
                     metrics.rolloutBytes += rollouts.lastReadByteCount
                     metrics.rolloutOpens += rollouts.lastOpenCount
                     readPaths[thread.rolloutPath] = rollout
                 }
+            } catch is CancellationError {
+                throw CancellationError()
             } catch {
                 rollout = RolloutState()
                 if evidence.reliable && !hasProcess,
@@ -204,19 +278,16 @@ actor LocalTaskReader {
                 tasks.append(snapshot)
             }
         }
-        let retained = Set(metadata.map(\.rolloutPath))
-        rollouts.keepOnly(paths: retained)
         tasks.sort {
             if $0.activity != $1.activity { return $0.activity == .running }
             if $0.startedAt != $1.startedAt { return ($0.startedAt ?? .distantPast) > ($1.startedAt ?? .distantPast) }
             return $0.id < $1.id
         }
-        let byID = Dictionary(metadata.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         let taskIDs = Set(tasks.map(\.id))
         var ancestors: [String: TaskReference] = [:]
         for task in tasks {
             var parentID = task.parentID, seen: Set<String> = [task.id]
-            while let id = parentID, seen.insert(id).inserted, let parent = byID[id] {
+            while let id = parentID, seen.insert(id).inserted, let parent = metadata[id] {
                 if !taskIDs.contains(id) { ancestors[id] = parent.reference }
                 parentID = parent.parentID
             }
@@ -238,15 +309,17 @@ actor LocalTaskReader {
         return (try? url.appendingPathExtension("zst").resourceValues(forKeys: [.isRegularFileKey]))?.isRegularFile == true
     }
 
-    private static func readMetadata(_ db: SQLiteReader) throws -> [ThreadMetadata] {
+    private static func readMetadata(_ db: SQLiteReader) throws -> ThreadMetadataSnapshot {
         let columns = try db.columns(in: "threads")
         guard columns.contains("id"), columns.contains("rollout_path") else {
             throw MonitorFailure(L10n.text("This Codex database version is not supported."))
         }
         let optional = ["title", "name", "model", "source", "updated_at", "tokens_used", "archived", "agent_path", "agent_nickname", "agent_role", "cwd", "project_id", "originator"]
             .map { columns.contains($0) ? $0 : "NULL AS \($0)" }
-        return try db.rows("SELECT id, rollout_path, \(optional.joined(separator: ", ")) FROM threads").compactMap { row in
-            guard let id = row["id"], let path = row["rollout_path"] else { return nil }
+        let rows = try db.rows("SELECT id, rollout_path, \(optional.joined(separator: ", ")) FROM threads")
+        var snapshot = ThreadMetadataSnapshot(capacity: rows.count)
+        for row in rows {
+            guard let id = row["id"], let path = row["rollout_path"] else { continue }
             let name = TaskText.nonempty(row["name"]) ?? TaskText.nonempty(row["title"]) ?? ""
             let item = ThreadMetadata(id: id, title: name, rolloutPath: path, model: row["model"], source: row["source"] ?? "",
                                       updatedAt: Date(timeIntervalSince1970: Double(row["updated_at"] ?? "0") ?? 0),
@@ -254,8 +327,9 @@ actor LocalTaskReader {
                                       storedAgentPath: row["agent_path"], storedAgentNickname: row["agent_nickname"], storedAgentRole: row["agent_role"],
                                       workingDirectory: TaskText.nonempty(row["cwd"]), projectID: TaskText.nonempty(row["project_id"]),
                                       originator: TaskText.nonempty(row["originator"]))
-            return item.isInternal ? nil : item
+            snapshot.append(item)
         }
+        return snapshot
     }
 
     private static func readHistory(_ history: SQLiteReader) throws -> [String: TurnBoundary] {

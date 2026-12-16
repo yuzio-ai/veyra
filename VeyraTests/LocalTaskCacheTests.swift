@@ -55,6 +55,87 @@ final class LocalTaskCacheTests: XCTestCase {
         XCTAssertEqual(completed.tasks.map(\.recordedOrigin), [.ide, .ide])
     }
 
+    func testSourceDecodedOnceAndStoredAgentFieldsStillOverrideFallbacks() {
+        var calls = 0
+        func make(_ source: String, model: String? = nil) -> ThreadMetadata {
+            ThreadMetadata(id: "id", title: "", rolloutPath: "log", model: model, source: source,
+                           updatedAt: .distantPast, tokens: nil) { data in
+                calls += 1
+                return try JSONValue.decode(data)
+            }
+        }
+        XCTAssertEqual(make("cli").taskSource, .cli)
+        XCTAssertEqual(make("exec").taskSource, .cli)
+        XCTAssertEqual(make("").taskSource, .desktop)
+        XCTAssertTrue(make("{}", model: "codex-auto-review").isInternal)
+        XCTAssertEqual(calls, 0)
+        var child = make(#"{"subagent":{"thread_spawn":{"parent_thread_id":"parent","agent_path":"/root/read","agent_nickname":"Ada","agent_role":"reader"}}}"#)
+        XCTAssertEqual(child.reference.parentID, "parent")
+        XCTAssertEqual(child.agentPath, "/root/read")
+        XCTAssertEqual(child.agentNickname, "Ada")
+        XCTAssertEqual(child.agentRole, "reader")
+        XCTAssertEqual(child.taskSource, .subtask)
+        XCTAssertFalse(child.isInternal)
+        child.storedAgentNickname = " DB "
+        child.storedAgentRole = " "
+        XCTAssertEqual(child.agentNickname, "DB")
+        XCTAssertEqual(child.agentRole, "reader")
+        XCTAssertEqual(calls, 1)
+        XCTAssertFalse(make("{").isInternal)
+        XCTAssertTrue(make(#"{"subagent":{"other":"review"}}"#).isInternal)
+        XCTAssertEqual(calls, 3)
+    }
+
+    func testSnapshotPreservesFirstAncestorAndSharedOriginPath() {
+        var snapshot = ThreadMetadataSnapshot(capacity: 4)
+        func add(_ id: String, _ path: String, source: String = "cli", archived: Bool = false) {
+            snapshot.append(ThreadMetadata(id: id, title: path, rolloutPath: path, model: nil, source: source,
+                                           updatedAt: .distantPast, tokens: nil, archived: archived))
+        }
+        add("parent", "archived", archived: true)
+        add("child", "shared", source: #"{"subagent":{"thread_spawn":{"parent_thread_id":"parent"}}}"#)
+        XCTAssertTrue(snapshot.originPaths.isEmpty)
+        add("parent", "shared")
+        add("internal", "excluded", source: #"{"subagent":{"other":"review"}}"#)
+        XCTAssertEqual(snapshot["parent"]?.title, "archived")
+        XCTAssertNil(snapshot["internal"])
+        XCTAssertEqual(snapshot.threads.count, 3)
+        XCTAssertEqual(snapshot.retainedPaths, ["archived", "shared"])
+        XCTAssertEqual(snapshot.originPaths, ["shared"])
+    }
+
+    func testSharedLogAndIndexesSurviveCacheHitAndUnrelatedCommit() async throws {
+        let fixture = try SQLiteFixture()
+        try fixture.threads()
+        try fixture.execute("CREATE TABLE other(value INTEGER)")
+        let path = fixture.home.appendingPathComponent("shared.jsonl")
+        try (#"{"type":"session_meta","payload":{"originator":"codex_vscode"}}"# + "\n")
+            .write(to: path, atomically: false, encoding: .utf8)
+        try fixture.insert("child", path: path)
+        try fixture.insert("parent", path: path)
+        try fixture.execute(#"UPDATE threads SET source='{"subagent":{"thread_spawn":{"parent_thread_id":"parent"}}}' WHERE id='child'"#)
+        let reader = LocalTaskReader { _ in ProcessEvidence(threadIDs: ["child", "parent"]) }
+        let first = try await reader.fetch(home: fixture.home)
+        XCTAssertEqual(first.metrics.rolloutOpens, 1)
+        XCTAssertEqual(first.tasks.map(\.recordedOrigin), [.ide, .ide])
+        for commit in [false, true] {
+            if commit { try fixture.execute("INSERT INTO other VALUES(1)") }
+            let next = try await reader.fetch(home: fixture.home)
+            XCTAssertEqual(next.metrics.metadataQueries, commit ? 1 : 0)
+            let builds = await reader.metadataBuildCount
+            XCTAssertEqual(builds, commit ? 2 : 1)
+            XCTAssertEqual(next.metrics.rolloutOpens, 0)
+            XCTAssertEqual(next.tasks, first.tasks)
+        }
+        try fixture.execute("DELETE FROM threads")
+        let deleted = try await reader.fetch(home: fixture.home)
+        XCTAssertTrue(deleted.tasks.isEmpty)
+        try fixture.insert("parent", path: path)
+        let replacement = try await reader.fetch(home: fixture.home)
+        XCTAssertEqual(replacement.tasks.map(\.id), ["parent"])
+        XCTAssertEqual(replacement.metrics.rolloutOpens, 1)
+    }
+
     func testRecordedTUIOriginDistinguishesCLIWhenSourcesMatch() async throws {
         let fixture = try SQLiteFixture()
         try fixture.threads()
@@ -587,6 +668,78 @@ final class LocalTaskCacheTests: XCTestCase {
         XCTAssertEqual(result.warning, .sessionUnreadable)
     }
 
+    func testMetadataReadyWhileEvidenceIsPendingAndNextReadSeesCommit() async throws {
+        let fixture = try SQLiteFixture()
+        try fixture.threads()
+        let path = try fixture.log("task")
+        try fixture.insert("task", path: path)
+        let gate = EvidenceGate()
+        let reader = LocalTaskReader { _ in await gate.collect() }
+        let home = fixture.home
+        let pending = Task { try await reader.fetch(home: home) }
+        await gate.waitForStart()
+        let builds = await reader.metadataBuildCount
+        XCTAssertEqual(builds, 1)
+        try fixture.execute("UPDATE threads SET title='Renamed'")
+        await gate.release()
+        let first = try await pending.value
+        XCTAssertEqual(first.tasks.first?.title, "Fixture")
+        let next = try await reader.fetch(home: home)
+        XCTAssertEqual(next.tasks.first?.title, "Renamed")
+        XCTAssertEqual(next.metrics.metadataQueries, 1)
+        let calls = await gate.calls
+        XCTAssertEqual(calls, 2)
+    }
+
+    func testSupersededReadDoesNotRestoreOldHomeCursors() async throws {
+        let first = try SQLiteFixture(), second = try SQLiteFixture()
+        try first.threads()
+        try second.threads()
+        try first.insert("task", path: first.log("old"))
+        try second.insert("task", path: second.log("new"))
+        let gate = EvidenceGate(), oldHome = first.home
+        let reader = LocalTaskReader { home in
+            if home == oldHome { return await gate.collect() }
+            return ProcessEvidence(threadIDs: ["task"])
+        }
+        let pending = Task { try await reader.fetch(home: oldHome) }
+        await gate.waitForStart()
+        let current = try await reader.fetch(home: second.home)
+        await gate.release()
+        do {
+            _ = try await pending.value
+            XCTFail("Superseded read should discard its snapshot")
+        } catch is CancellationError {}
+        let cached = try await reader.fetch(home: second.home)
+        XCTAssertEqual(cached.tasks, current.tasks)
+        XCTAssertEqual(cached.metrics.metadataQueries, 0)
+        XCTAssertEqual(cached.metrics.rolloutOpens, 0)
+    }
+
+    func testFailedMetadataQueryJoinsCollectionBeforeRecovery() async throws {
+        let fixture = try SQLiteFixture()
+        try fixture.execute("CREATE TABLE unrelated(value INTEGER)")
+        let gate = EvidenceGate()
+        let reader = LocalTaskReader { _ in await gate.collect() }
+        let home = fixture.home
+        let pending = Task { try await reader.fetch(home: home) }
+        await gate.waitForStart()
+        let builds = await reader.metadataBuildCount
+        XCTAssertEqual(builds, 0)
+        await gate.release()
+        do {
+            _ = try await pending.value
+            XCTFail("Missing threads table must fail")
+        } catch is MonitorFailure {}
+        let completed = await gate.completed
+        XCTAssertEqual(completed, 1)
+        try fixture.threads()
+        let result = try await reader.fetch(home: home)
+        XCTAssertEqual(result.metrics.metadataQueries, 1)
+        let calls = await gate.calls
+        XCTAssertEqual(calls, 2)
+    }
+
     func testFetchCapturesOneTimeBeforeAwaitingProcessCollection() async throws {
         let fixture = try SQLiteFixture(); try fixture.threads()
         let path = try fixture.log("recent-without-history")
@@ -613,6 +766,33 @@ private final class TaskReaderClock: @unchecked Sendable {
     init(_ date: Date) { self.date = date }
     func get() -> Date { lock.withLock { date } }
     func set(_ date: Date) { lock.withLock { self.date = date } }
+}
+
+private actor EvidenceGate {
+    private var started: CheckedContinuation<Void, Never>?
+    private var blocked: CheckedContinuation<Void, Never>?
+    private(set) var calls = 0
+    private(set) var completed = 0
+
+    func collect() async -> ProcessEvidence {
+        calls += 1
+        if calls == 1 {
+            started?.resume()
+            started = nil
+            await withCheckedContinuation { blocked = $0 }
+        }
+        completed += 1
+        return ProcessEvidence(threadIDs: ["task"])
+    }
+
+    func waitForStart() async {
+        if calls == 0 { await withCheckedContinuation { started = $0 } }
+    }
+
+    func release() {
+        blocked?.resume()
+        blocked = nil
+    }
 }
 
 private actor EvidenceFixture {
