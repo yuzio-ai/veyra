@@ -154,7 +154,7 @@ enum Diagnostics {
                           let disclosure = reopened.contentView.flatMap({ menuControl(in: $0, id: "monitor.tokens." + taskID) }) else {
                         throw MenuCheckError.missingCostControls
                     }
-                    MonitorStore.shared.tasks[0].apiCostSource = .recorded(explanationEstimate)
+                    MonitorStore.shared.tasks[0].historySource = .recorded(explanationEstimate)
                     disclosure.performClick(nil)
                     guard await waitForStable({ reopened.contentView.flatMap({ infoControl(in: $0, kind: "api-cost") }) != nil }),
                           let info = reopened.contentView.flatMap({ infoControl(in: $0, kind: "api-cost") }),
@@ -191,7 +191,7 @@ enum Diagnostics {
                     // explanation is open, including its declarative anchor update.
                     MonitorStore.shared.tasks[0].contextUsage = ContextWindowUsage(used: 1, window: 100)
                     explanationEstimate.lines[0].amountUSD = 2
-                    MonitorStore.shared.tasks[0].apiCostSource = .recorded(explanationEstimate)
+                    MonitorStore.shared.tasks[0].historySource = .recorded(explanationEstimate)
                     let expectedAmount = TaskAPICostText.amount(explanationEstimate.total)
                     guard await waitForStable({ presenter.content?.details.first?.value == expectedAmount
                         && abs(infoScroll.contentView.bounds.minY - 200) <= 1
@@ -281,7 +281,7 @@ enum Diagnostics {
                             MonitorStore.shared.tasks.append(TaskSnapshot(id: "cost-scroll-\(index)", title: "Cost scrolling fixture",
                                 model: template.model, source: .desktop, parentID: nil, startedAt: template.startedAt,
                                 updatedAt: template.updatedAt, tokens: template.tokens, activity: .running,
-                                apiCostSource: template.apiCostSource))
+                                historySource: template.historySource))
                         }
                     }
                     var costPreviousApplication = try await prepareBackgroundMenu(in: directory)
@@ -334,7 +334,7 @@ enum Diagnostics {
                     }
                     let costOverflow = max(0, costDocument.bounds.height - costScroll.contentView.bounds.height)
                     guard costOverflow > 0 else { throw MenuCheckError.expectedOverflow }
-                    guard let costSource = MonitorStore.shared.tasks.first(where: { $0.id == "cost-mixed" })?.apiCostSource,
+                    guard let costSource = MonitorStore.shared.tasks.first(where: { $0.id == "cost-mixed" })?.historySource,
                           case .recorded(let modelEstimate) = costSource, modelEstimate.lines.count >= 12 else {
                         throw MenuCheckError.missingCostControls
                     }

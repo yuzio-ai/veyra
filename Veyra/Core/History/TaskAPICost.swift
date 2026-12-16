@@ -146,14 +146,6 @@ struct TaskAPICostEstimate: Equatable, Sendable {
     }
 }
 
-enum TaskAPICostSource: Equatable, Sendable {
-    case codex(URL)
-    /// The task is known, but its history could not be opened or verified.
-    case unreadable
-    /// An already computed reference, also used by deterministic previews.
-    case recorded(TaskAPICostEstimate)
-}
-
 enum TaskAPICostText {
     /// Compact display only. Historical cost arithmetic remains unchanged.
     static func summaryAmount(_ line: TaskAPICostLine?) -> String {

@@ -540,7 +540,7 @@ final class LocalTaskCacheTests: XCTestCase {
             XCTAssertEqual(task.activity, .unknown)
             XCTAssertEqual(task.model, "test")
             XCTAssertNil(task.tokens.total)
-            XCTAssertEqual(task.apiCostSource, .unreadable)
+            XCTAssertEqual(task.historySource, .unreadable)
             XCTAssertNil(task.rolloutModifiedAt)
             XCTAssertEqual(task.recordedOrigin, .cli)
         }
@@ -559,7 +559,7 @@ final class LocalTaskCacheTests: XCTestCase {
         XCTAssertEqual(result.metrics.rolloutOpens, 0)
         XCTAssertEqual(result.warning, .sessionUnreadable)
         XCTAssertEqual(result.tasks.first?.model, "test")
-        XCTAssertEqual(result.tasks.first?.apiCostSource, .unreadable)
+        XCTAssertEqual(result.tasks.first?.historySource, .unreadable)
     }
 
     func testUnreadableDetailsKeepRecordedUsageAndRecoverWithoutDatabaseWrite() async throws {
@@ -572,16 +572,16 @@ final class LocalTaskCacheTests: XCTestCase {
         let missing = try await reader.fetch(home: fixture.home)
         XCTAssertEqual(missing.warning, .sessionUnreadable)
         XCTAssertEqual(missing.tasks.first?.tokens.total, 123)
-        XCTAssertEqual(missing.tasks.first?.apiCostSource, .unreadable)
+        XCTAssertEqual(missing.tasks.first?.historySource, .unreadable)
 
         _ = try fixture.log("legacy")
         let restored = try await reader.fetch(home: fixture.home)
         XCTAssertNil(restored.warning)
         XCTAssertEqual(restored.metrics.metadataQueries, 0)
-        XCTAssertEqual(restored.tasks.first?.apiCostSource, .codex(try RolloutFile.physicalURL(path)))
+        XCTAssertEqual(restored.tasks.first?.historySource, .codex(try RolloutFile.physicalURL(path)))
         try FileManager.default.removeItem(at: path)
         let removed = try await reader.fetch(home: fixture.home)
-        XCTAssertEqual(removed.tasks.first?.apiCostSource, .unreadable)
+        XCTAssertEqual(removed.tasks.first?.historySource, .unreadable)
     }
 
     func testDetailReadersUseApprovedTargetAcrossAppendAndRetargeting() async throws {
@@ -619,7 +619,7 @@ final class LocalTaskCacheTests: XCTestCase {
             }
             let result = try await reader.fetch(home: fixture.home)
             let task = try XCTUnwrap(result.tasks.first)
-            guard case .codex(let target) = task.apiCostSource else { return XCTFail("Missing detail URL") }
+            guard case .codex(let target) = task.historySource else { return XCTFail("Missing detail URL") }
             XCTAssertEqual(target, try RolloutFile.physicalURL(count == 3 ? second : first))
             let estimate = try await cost.estimate(url: target, expected: task.tokens, pinned: true)
             let stats = try await timing.read(url: target, threadID: task.id, pinned: true)

@@ -229,7 +229,7 @@ enum PreviewSupport {
             store.tasks = fixtures.map { id, title, model, tokens, cost in
                 TaskSnapshot(id: id, title: title, model: model, source: .desktop, parentID: nil,
                     startedAt: referenceDate.addingTimeInterval(-36), updatedAt: referenceDate, tokens: tokens,
-                    activity: .running, apiCostSource: .recorded(cost))
+                    activity: .running, historySource: .recorded(cost))
             }
         case .tokenBreakdown:
             store.tasks = [

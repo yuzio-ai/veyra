@@ -314,6 +314,14 @@ enum TaskOrigin: Equatable, Sendable {
     }
 }
 
+enum TaskHistorySource: Equatable, Sendable {
+    case codex(URL)
+    /// The task is known, but its history could not be opened or verified.
+    case unreadable
+    /// An already computed reference, also used by deterministic previews.
+    case recorded(TaskAPICostEstimate)
+}
+
 struct TaskSnapshot: Identifiable, Equatable, Sendable {
     let id: String
     let title: String
@@ -331,7 +339,7 @@ struct TaskSnapshot: Identifiable, Equatable, Sendable {
     var workingDirectory: String?
     var projectID: String?
     var projectAssignment: TaskProjectAssignment = .unavailable
-    var apiCostSource: TaskAPICostSource?
+    var historySource: TaskHistorySource?
     var contextUsage: ContextWindowUsage?
     var rolloutModifiedAt: Date?
     /// Fixture-only snapshots avoid reading real session history during previews.

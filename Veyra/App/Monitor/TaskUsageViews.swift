@@ -63,46 +63,70 @@ struct TaskContextUsageView: View {
     }
 }
 
-private struct StatisticsRequest: Equatable {
-    let taskID: String
-    let source: TaskAPICostSource?
-    let hasFixture: Bool
-    let updatedAt: Date
-    let tokens: TokenUsage
-    let active: Bool
+/// Cost and timing share display rules, but invalidate and complete independently.
+struct TaskHistoryField<Value: Sendable, Content: View>: View {
+    private struct Request: Equatable {
+        let taskID: String
+        let source: TaskHistorySource?
+        let tokens: TokenUsage
+        let model: String?
+        let revision: Date
+        let active: Bool
+        let supplied: Bool
+
+        func matchesSource(_ other: Request) -> Bool {
+            taskID == other.taskID && source == other.source && supplied == other.supplied
+        }
+    }
+
+    let task: TaskSnapshot
+    let revision: Date
+    var model: String?
+    let supplied: Value?
+    let unreadable: Value
+    let read: (URL) async throws -> Value
+    let content: (Value?, Value?, Bool) -> Content
+    @Environment(\.monitorPanelActive) private var active
+    @State private var loaded: (request: Request, value: Value)?
+
+    var body: some View {
+        let request = Request(taskID: task.id, source: task.historySource, tokens: task.tokens,
+                              model: model, revision: revision, active: active, supplied: supplied != nil)
+        let previous = loaded.flatMap { request.matchesSource($0.request) ? $0.value : nil }
+        let value = supplied ?? (request.source == .unreadable ? unreadable :
+            (loaded?.request == request ? loaded?.value : nil))
+        // Only the explanation may keep a prior revision while refreshing.
+        return content(value, value ?? previous, value == nil && previous != nil)
+            .task(id: request) {
+                guard !request.supplied, case .codex(let url) = request.source else { loaded = nil; return }
+                if let old = loaded?.request, !request.matchesSource(old) { loaded = nil }
+                guard request.active else { return }
+                let result: Value
+                do { result = try await read(url) }
+                catch is CancellationError { return }
+                catch { result = unreadable }
+                guard !Task.isCancelled else { return }
+                loaded = (request, result)
+            }
+    }
 }
 
-/// Mounted only while expanded. A prior task's or prior revision's result is never shown.
 struct TaskSessionStatisticsView: View {
-    let taskID: String
-    let source: TaskAPICostSource?
-    let updatedAt: Date
-    let tokens: TokenUsage
-    let fixture: TaskSessionStatistics?
+    let task: TaskSnapshot
     var readStatistics: @Sendable (URL, String) async throws -> TaskSessionStatistics = {
         try await TaskSessionStatisticsReader.shared.read(url: $0, threadID: $1, pinned: true)
     }
-    @Environment(\.monitorPanelActive) private var panelActive
-    @State private var loaded: (request: StatisticsRequest, value: TaskSessionStatistics)?
-
-    private var request: StatisticsRequest {
-        StatisticsRequest(taskID: taskID, source: source, hasFixture: fixture != nil,
-                          updatedAt: updatedAt, tokens: tokens, active: panelActive)
-    }
-    private var statistics: TaskSessionStatistics? {
-        if let fixture { return fixture }
-        if source == .unreadable { return TaskSessionStatistics(historyUnreadable: true) }
-        return loaded.flatMap { $0.request == request ? $0.value : nil }
-    }
-    private var explanationStatistics: TaskSessionStatistics? {
-        statistics ?? loaded.flatMap {
-            $0.request.taskID == taskID && $0.request.source == source ? $0.value : nil
-        }
-    }
-    private var explanationUpdating: Bool { statistics == nil && explanationStatistics != nil }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
+        TaskHistoryField(task: task, revision: task.rolloutModifiedAt ?? task.updatedAt,
+                         supplied: task.sessionStatistics, unreadable: TaskSessionStatistics(historyUnreadable: true),
+                         read: { try await readStatistics($0, task.id) }, content: lines)
+    }
+
+    private func lines(_ statistics: TaskSessionStatistics?, _ explanationStatistics: TaskSessionStatistics?,
+                       _ explanationUpdating: Bool) -> some View {
+        let taskID = task.id
+        return VStack(alignment: .leading, spacing: 6) {
             TaskUsageSectionTitle(title: "Session statistics", symbol: "stopwatch")
             TaskStatisticLine(label: L10n.text("Tool call time (cumulative)"),
                 value: TaskSessionText.duration(statistics?.toolMilliseconds),
@@ -124,20 +148,6 @@ struct TaskSessionStatisticsView: View {
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("monitor.session-statistics.\(taskID)")
-        .task(id: request) {
-            let current = request
-            guard !current.hasFixture, case .codex(let url) = current.source else { loaded = nil; return }
-            if let previous = loaded?.request, previous.taskID != current.taskID || previous.source != current.source {
-                loaded = nil
-            }
-            guard current.active else { return }
-            let value: TaskSessionStatistics
-            do { value = try await readStatistics(url, current.taskID) }
-            catch is CancellationError { return }
-            catch { value = TaskSessionStatistics(historyUnreadable: true) }
-            guard !Task.isCancelled else { return }
-            loaded = (current, value)
-        }
     }
 }
 
@@ -288,8 +298,7 @@ struct TaskTokenDetails: View {
                 TaskOutputDetailLine(tokens: tokens)
             }
             TaskAPICostView(task: task)
-            TaskSessionStatisticsView(taskID: task.id, source: task.apiCostSource,
-                updatedAt: task.rolloutModifiedAt ?? task.updatedAt, tokens: task.tokens, fixture: task.sessionStatistics)
+            TaskSessionStatisticsView(task: task)
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("monitor.token-details.\(task.id)")

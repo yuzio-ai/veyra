@@ -152,7 +152,7 @@ enum TaskResolver {
                             agentPath: metadata.agentPath, agentNickname: metadata.agentNickname, agentRole: metadata.agentRole,
                             progress: metadata.parentID == nil ? nil : rollout.display.progress(for: boundary),
                             workingDirectory: metadata.workingDirectory, projectID: metadata.projectID,
-                            apiCostSource: rollout.detailURL.map(TaskAPICostSource.codex) ?? .unreadable,
+                            historySource: rollout.detailURL.map(TaskHistorySource.codex) ?? .unreadable,
                             contextUsage: rollout.context.usage, rolloutModifiedAt: rollout.modifiedAt,
                             recordedOrigin: .resolve(originator: metadata.originator ?? rollout.originator, source: metadata.source))
     }
