@@ -37,6 +37,38 @@ final class SQLiteFixture {
 }
 
 final class LocalTaskCacheTests: XCTestCase {
+    func testSharedLogUsesStrongestBoundaryRequirementInEitherOrder() async throws {
+        for ids in [["stored", "recent"], ["recent", "stored"]] {
+            let fixture = try SQLiteFixture()
+            try fixture.threads()
+            try unfinishedHistory(fixture)
+            try fixture.execute("INSERT INTO thread_turns VALUES('stored','one',1,'inProgress',1788397200,NULL)",
+                                database: "thread_history_1")
+            let url = fixture.home.appendingPathComponent("shared.jsonl")
+            for id in ids { try fixture.insert(id, path: url) }
+            let reader = LocalTaskReader(now: { Date(timeIntervalSince1970: 1788400001) }) { _ in
+                ProcessEvidence(threadIDs: ["stored"])
+            }
+            for kind in ["task_started", "task_complete"] {
+                let text = """
+                {"type":"event_msg","payload":{"type":"\(kind)","turn_id":"one"}}
+                {"padding":"\(String(repeating: "x", count: JSONLLineScanner.chunkSize))"}
+                {"type":"turn_context","payload":{"model":"test"}}
+                {"type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"total_tokens":123}}}}
+
+                """
+                try Data(text.utf8).write(to: url, options: .atomic)
+                let first = try await reader.fetch(home: fixture.home)
+                XCTAssertEqual(first.tasks.map(\.id), kind == "task_started" ? ["stored", "recent"] : [])
+                XCTAssertEqual(first.metrics.rolloutOpens, 1)
+                let cached = try await reader.fetch(home: fixture.home)
+                XCTAssertEqual(cached.tasks, first.tasks)
+                XCTAssertEqual(cached.metrics.rolloutOpens, 0)
+                XCTAssertEqual(cached.metrics.rolloutBytes, 0)
+            }
+        }
+    }
+
     func testSharedUnfinishedHeaderIsReadOnceAcrossThreads() async throws {
         let fixture = try SQLiteFixture()
         try fixture.threads()

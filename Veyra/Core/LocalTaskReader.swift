@@ -243,18 +243,26 @@ actor LocalTaskReader {
         try Task.checkCancellation()
         var tasks: [TaskSnapshot] = [], unreadable = false
         let recent = checkedAt.addingTimeInterval(-TaskResolver.recentActivityWindow)
-        var readPaths: [String: RolloutState] = [:]
-        // Task reads go first so a shared path is never tail-read and then reopened.
-        for thread in metadata.threads where !thread.archived {
+        // Share one snapshot even if the thread needing a deeper scan comes last.
+        var candidates: [(index: Int, hasProcess: Bool, stored: TurnBoundary?)] = []
+        var boundaryPaths: Set<String> = []
+        for (index, thread) in metadata.threads.enumerated() where !thread.archived {
             let hasProcess = evidence.matches(threadID: thread.id, path: thread.rolloutPath)
             let stored = turns[thread.id]
             guard hasProcess || stored?.isRunning == true || (stored == nil && thread.updatedAt > recent) else { continue }
+            candidates.append((index, hasProcess, stored))
+            if stored == nil { boundaryPaths.insert(thread.rolloutPath) }
+        }
+
+        var readPaths: [String: RolloutState] = [:]
+        for (index, hasProcess, stored) in candidates {
+            let thread = metadata.threads[index]
             let rollout: RolloutState
             do {
                 if let cached = readPaths[thread.rolloutPath] { rollout = cached }
                 else {
                     rollout = try rollouts.read(URL(fileURLWithPath: thread.rolloutPath),
-                                                requireBoundary: stored == nil,
+                                                requireBoundary: boundaryPaths.contains(thread.rolloutPath),
                                                 readOriginator: metadata.originPaths.contains(thread.rolloutPath))
                     metrics.rolloutBytes += rollouts.lastReadByteCount
                     metrics.rolloutOpens += rollouts.lastOpenCount
