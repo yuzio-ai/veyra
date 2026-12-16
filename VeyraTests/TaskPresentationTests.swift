@@ -33,15 +33,31 @@ final class TaskPresentationTests: XCTestCase {
     }
 
     func testMixedStatusStaysTogetherAndUnknownOnlyGroupRemainsSeparate() {
-        let groups = TaskGroup.make(tasks: [task("running", parent: "uncertain"),
+        let list = TaskListPresentation(tasks: [task("running", parent: "uncertain"),
             task("uncertain", activity: .unknown), task("unknownChild", parent: "running", activity: .unknown),
             task("unknownOnly", activity: .unknown)], ancestors: [])
-        XCTAssertEqual(groups.count, 2)
-        XCTAssertTrue(groups[0].isRunning)
-        XCTAssertEqual(groups[0].unknownCount, 2)
-        XCTAssertFalse(groups[1].isRunning)
-        XCTAssertEqual(groups[1].unknownCount, 1)
-        XCTAssertEqual(groups.flatMap(\.rows).compactMap(\.task).filter { $0.activity == .running }.count, 1)
+        XCTAssertEqual(list.running.flatMap(\.groups).map(\.id), ["uncertain"])
+        XCTAssertEqual(list.running.first?.runningCount, 1)
+        XCTAssertEqual(list.running.first?.unknownCount, 2)
+        XCTAssertEqual(list.unconfirmed.flatMap(\.groups).map(\.id), ["unknownOnly"])
+        XCTAssertEqual(list.unconfirmed.first?.runningCount, 0)
+        XCTAssertEqual(list.unconfirmedCount, 1)
+    }
+
+    @MainActor
+    func testCachedListTracksMixedFamiliesAndAncestorOnlyChanges() {
+        let store = MonitorStore()
+        store.tasks = [task("a", parent: "parent"), task("b", parent: "a", activity: .unknown),
+                       task("c", activity: .unknown)]
+        XCTAssertEqual(store.runningCount, 1)
+        XCTAssertEqual(store.taskList.running.first?.unknownCount, 1)
+        XCTAssertEqual(store.taskList.unconfirmedCount, 1)
+        store.taskAncestors = [TaskReference(id: "parent", title: "Renamed", parentID: nil)]
+        XCTAssertEqual(store.taskList.running.first?.groups.first?.rows.first?.reference.title, "Renamed")
+        store.tasks[0].activity = .unknown
+        XCTAssertEqual(store.runningCount, 0)
+        XCTAssertTrue(store.taskList.running.isEmpty)
+        XCTAssertEqual(store.taskList.unconfirmedCount, 3)
     }
 
     func testCyclesSelfParentsAndDuplicateTasksDoNotDropOrDuplicateRows() {

@@ -83,21 +83,21 @@ final class LocalizationTests: XCTestCase {
                 store.tasksUpdatedAt = .now
                 let base = language == "en" ? "Quota — · Running 0" : "额度 — · 运行 0"
                 store.taskWarning = .processUnverified
-                XCTAssertTrue(store.menuLabel.hasPrefix(base))
-                XCTAssertEqual(store.menuTaskCount, "0")
+                XCTAssertTrue(store.menu.tooltip.hasPrefix(base))
+                XCTAssertEqual(store.menu.icon.taskCount, "0")
                 store.taskWarning = nil
-                XCTAssertEqual(store.menuLabel, base)
+                XCTAssertEqual(store.menu.tooltip, base)
                 store.taskError = "fixture error"
-                XCTAssertEqual(store.menuTaskCount, "0")
-                XCTAssertTrue(store.menuLabel.contains(L10n.text("Some task data is unavailable. Running count may be incomplete.")))
+                XCTAssertEqual(store.menu.icon.taskCount, "0")
+                XCTAssertTrue(store.menu.tooltip.contains(L10n.text("Some task data is unavailable. Running count may be incomplete.")))
                 XCTAssertEqual(store.taskSourceWarningSummary, language == "en"
                     ? "Some task data is unavailable. Running count may be incomplete."
                     : "部分任务数据暂不可用，运行数量可能不完整。")
                 store.taskError = nil
                 store.previewCodexServicesAvailable = false
-                XCTAssertEqual(store.menuLabel, language == "en" ? "Running 0" : "运行 0")
+                XCTAssertEqual(store.menu.tooltip, language == "en" ? "Running 0" : "运行 0")
                 store.taskError = "fixture warning"
-                XCTAssertEqual(store.menuTaskCount, "0")
+                XCTAssertEqual(store.menu.icon.taskCount, "0")
             }
         }
     }

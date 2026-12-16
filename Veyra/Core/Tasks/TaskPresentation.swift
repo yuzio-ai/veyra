@@ -44,7 +44,6 @@ struct TaskGroup: Identifiable, Equatable, Sendable {
     let id: String
     let rows: [TaskGroupRow]
     var isRunning: Bool { rows.contains { $0.task?.activity == .running } }
-    var unknownCount: Int { rows.filter { $0.task?.activity == .unknown }.count }
 
     /// Input order is the reader's activity/start-time/ID order. Ancestors never add to counts.
     static func make(tasks: [TaskSnapshot], ancestors: [TaskReference]) -> [TaskGroup] {
@@ -107,6 +106,23 @@ struct TaskGroup: Identifiable, Equatable, Sendable {
     }
 }
 
+/// A family containing any running member stays together in the running section.
+struct TaskListPresentation: Sendable {
+    let running: [TaskProjectGroup]
+    let unconfirmed: [TaskProjectGroup]
+    let unconfirmedCount: Int
+
+    init(tasks: [TaskSnapshot], ancestors: [TaskReference]) {
+        var active: [TaskGroup] = [], pending: [TaskGroup] = []
+        for group in TaskGroup.make(tasks: tasks, ancestors: ancestors) {
+            if group.isRunning { active.append(group) } else { pending.append(group) }
+        }
+        running = TaskProjectGroup.make(groups: active)
+        unconfirmed = TaskProjectGroup.make(groups: pending)
+        unconfirmedCount = unconfirmed.reduce(0) { $0 + $1.unknownCount }
+    }
+}
+
 enum TaskText {
     static func subagentBadge(nickname: String?) -> String {
         nonempty(nickname) ?? L10n.text("Subagent")
@@ -141,10 +157,10 @@ enum TaskText {
 
 /// Exact, localized counts are shared by detail rows, help and accessibility.
 enum TaskTokenText {
-    static func cacheHit(_ usage: TokenUsage, precise: Bool = true) -> String {
+    static func cacheHit(_ usage: TokenUsage) -> String {
         let percent = usage.cachedInputPercent.map {
             $0.formatted(.number.locale(L10n.languageOverride.map(Locale.init(identifier:)) ?? .current)
-                .precision(.fractionLength(precise ? 1 : 0))) + "%"
+                .precision(.fractionLength(1))) + "%"
         } ?? "—"
         return L10n.text("Cache hit \(percent)")
     }

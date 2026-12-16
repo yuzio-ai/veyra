@@ -87,7 +87,7 @@ enum PreviewSupport {
         store.taskError = nil
         store.taskWarning = nil
         store.previewCodexServicesAvailable = true
-        store.codexReadState = .available
+        store.taskReadState = .available
         store.tasksBusy = false
         store.quotaBusy = false
         store.nextCalibrationAt = nil
@@ -97,7 +97,7 @@ enum PreviewSupport {
         if scenario == .noSources || scenario == .tasksOnly {
             store.previewCodexServicesAvailable = false
             if scenario == .noSources {
-                store.codexReadState = .notFound
+                store.taskReadState = .notFound
                 store.tasksUpdatedAt = nil
             } else {
                 store.tasks = [task(1), task(2)]
@@ -175,7 +175,7 @@ enum PreviewSupport {
         }
         if scenario == .noQuota { store.quota = QuotaDisplayState() }
         if scenario == .quotaOnly {
-            store.codexReadState = .notFound
+            store.taskReadState = .notFound
             store.tasksUpdatedAt = nil
         }
         if scenario == .cooldown {

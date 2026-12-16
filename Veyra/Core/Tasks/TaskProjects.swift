@@ -29,6 +29,12 @@ struct TaskProjectCounts: Equatable, Sendable {
     var main = 0
     var subtasks = 0
 
+    var total: Int { main + subtasks }
+
+    mutating func add(_ row: TaskGroupRow) {
+        if row.isSubagent { subtasks += 1 } else { main += 1 }
+    }
+
     var summary: String {
         let mainLabel = L10n.text("\(main) main tasks")
         let subtaskLabel = L10n.text("\(subtasks) subtasks")
@@ -43,19 +49,29 @@ struct TaskProjectGroup: Identifiable, Equatable, Sendable {
     let groups: [TaskGroup]
     var id: String { project.map { "project:" + $0.id } ?? "unassigned" }
     var title: String { project?.name ?? L10n.text("Unassigned project") }
-    var runningCount: Int { snapshots.filter { $0.activity == .running }.count }
-    var unknownCount: Int { snapshots.filter { $0.activity == .unknown }.count }
-    private var snapshots: [TaskSnapshot] { groups.flatMap(\.rows).compactMap(\.task) }
-    private var latestActivity: Date {
-        snapshots.flatMap { [$0.updatedAt, $0.startedAt ?? .distantPast] }.max() ?? .distantPast
+    private var running = TaskProjectCounts()
+    private var unknown = TaskProjectCounts()
+    private var latestActivity = Date.distantPast
+    var runningCount: Int { running.total }
+    var unknownCount: Int { unknown.total }
+
+    init(project: TaskProject?, groups: [TaskGroup]) {
+        self.project = project
+        self.groups = groups
+        for group in groups {
+            for row in group.rows {
+                guard let task = row.task else { continue }
+                latestActivity = max(latestActivity, task.updatedAt, task.startedAt ?? .distantPast)
+                switch task.activity {
+                case .running: running.add(row)
+                case .unknown: unknown.add(row)
+                }
+            }
+        }
     }
 
     func counts(for activity: TaskActivity) -> TaskProjectCounts {
-        groups.flatMap(\.rows).reduce(into: TaskProjectCounts()) { counts, row in
-            guard let task = row.task, task.activity == activity else { return }
-            if row.isSubagent { counts.subtasks += 1 }
-            else { counts.main += 1 }
-        }
+        activity == .running ? running : unknown
     }
 
     static func make(groups: [TaskGroup]) -> [TaskProjectGroup] {
@@ -161,9 +177,10 @@ actor TaskProjectResolver {
     private var repositories = TaskRepositoryIdentity()
     private var lastHome: URL?
 
-    func resolve(tasks: [TaskSnapshot], ancestors: [TaskReference], home: URL) -> TaskProjectResolution {
+    func resolve(tasks: [TaskSnapshot], ancestors: [TaskReference], home: URL,
+                 stateDatabase: URL? = nil) -> TaskProjectResolution {
         if lastHome != home { repositories.reset(); lastHome = home }
-        let context = reader.read(home: home)
+        let context = reader.read(home: home, stateDatabase: stateDatabase)
         return resolve(tasks: tasks, ancestors: ancestors, context: context,
                        now: Date())
     }

@@ -179,7 +179,7 @@ struct QuotaRefresh: Sendable {
     var didRequestQuota = false
 }
 
-struct QuotaDisplayState: Sendable {
+struct QuotaDisplayState: Equatable, Sendable {
     var account: AccountSnapshot?
     var snapshot: QuotaSnapshot?
     var error: String?

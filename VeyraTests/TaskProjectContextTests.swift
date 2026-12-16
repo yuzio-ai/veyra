@@ -240,6 +240,34 @@ final class TaskProjectContextTests: XCTestCase {
     }
 
     @MainActor
+    func testFailedRefreshReassignsCachedFamilyWithoutAdvancingReadTime() async throws {
+        let fixture = try SQLiteFixture()
+        try state(fixture)
+        let missing = fixture.home.appendingPathComponent("missing")
+        let store = MonitorStore(readLocal: { _ in
+            if FileManager.default.fileExists(atPath: missing.path) { throw LocalTaskReadFailure.databaseMissing }
+            let task = TaskSnapshot(id: "child", title: "Child", model: nil, source: .subtask, parentID: "thread",
+                                    startedAt: nil, updatedAt: .now, tokens: TokenUsage(), activity: .running,
+                                    workingDirectory: "/repo")
+            return TaskReadResult(tasks: [task], fetchedAt: .now, warning: nil,
+                                  ancestors: [TaskReference(id: "thread", title: "Parent", parentID: nil)])
+        }, inspectServices: { _ in false },
+           resolveLocation: { [home = fixture.home] _, _ in CodexLocation(home: home, executable: nil) })
+        await store.refreshAll()
+        let fetched = try XCTUnwrap(store.tasksUpdatedAt)
+        XCTAssertEqual(store.tasks.first?.projectAssignment, store.taskAncestors.first?.projectAssignment)
+        try state(fixture, name: "Renamed", assignment: "missing")
+        try Data().write(to: missing)
+        await store.refreshAll()
+        XCTAssertEqual(store.tasksUpdatedAt, fetched)
+        XCTAssertNotNil(store.taskError)
+        XCTAssertEqual(store.tasks.first?.activity, .unknown)
+        XCTAssertEqual(store.taskAncestors.first?.projectAssignment, .unassigned)
+        XCTAssertEqual(store.tasks.first?.projectAssignment,
+                       .project(TaskProject(id: "new", name: "Renamed", roots: ["/repo", "/other"])))
+    }
+
+    @MainActor
     func testStoreRefreshMovesAndRenamesTasksWithoutChangingActivity() async throws {
         let fixture = try SQLiteFixture(); try state(fixture)
         let suite = "veyra-project-test-" + UUID().uuidString
@@ -261,7 +289,7 @@ final class TaskProjectContextTests: XCTestCase {
         await store.refreshAll()
         XCTAssertEqual(store.tasks.first?.projectAssignment, .unassigned)
         XCTAssertEqual(store.tasks.last?.projectAssignment, .project(TaskProject(id: "new", name: "Renamed", roots: ["/repo", "/other"])))
-        XCTAssertEqual(store.runningTasks.count, 2)
+        XCTAssertEqual(store.runningCount, 2)
         XCTAssertNil(store.taskError)
         try Data("broken".utf8).write(to: fixture.home.appendingPathComponent(".codex-global-state.json"), options: .atomic)
         await store.refreshAll()

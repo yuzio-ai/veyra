@@ -11,9 +11,7 @@ final class MenuBarController: NSObject, NSPopoverDelegate {
     private let store: MonitorStore
     private var previousApplication: NSRunningApplication?
     private var stopped = false
-    private var renderedQuotaWindows: [QuotaWindow]?
-    private var renderedShowsQuota: Bool?
-    private var renderedTaskCount: String?
+    private var renderedIcon: MenuBarPresentation.Icon?
     private let appearanceObserver = StatusItemAppearanceObserver(frame: .zero)
 
     init(store: MonitorStore, updates: UpdateStore, openSettings: @escaping () -> Void) {
@@ -57,7 +55,7 @@ final class MenuBarController: NSObject, NSPopoverDelegate {
             button.setAccessibilityIdentifier("monitor.statusItem")
             // Keep the native highlighted image, including during mouse tracking.
             (button.cell as? NSButtonCell)?.highlightsBy.insert(.contentsCellMask)
-            appearanceObserver.onChange = { [weak self] in self?.updateStatusImage(force: true) }
+            appearanceObserver.onChange = { [weak self] in self?.redrawIcon() }
             button.addSubview(appearanceObserver)
         }
         NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(displayOptionsChanged),
@@ -91,7 +89,7 @@ final class MenuBarController: NSObject, NSPopoverDelegate {
             Diagnostics.traceMenuFocus("requested activation")
         }
         button.highlight(true)
-        updateStatusImage(force: true)
+        redrawIcon()
     }
 
     func hide(restoringFocus: Bool = true) {
@@ -114,7 +112,7 @@ final class MenuBarController: NSObject, NSPopoverDelegate {
         Diagnostics.traceMenuFocus("popover closed")
         infoPresenter.dismiss(restoringFocus: false)
         statusItem.button?.highlight(false)
-        updateStatusImage(force: true)
+        redrawIcon()
         previousApplication = nil
         store.setPanelVisible(false)
     }
@@ -127,30 +125,31 @@ final class MenuBarController: NSObject, NSPopoverDelegate {
         NSStatusBar.system.removeStatusItem(statusItem)
     }
 
-    @objc private func displayOptionsChanged() { updateStatusImage(force: true) }
+    @objc private func displayOptionsChanged() { redrawIcon() }
 
-    private func updateStatusImage(force: Bool = false) {
-        guard !stopped, let button = statusItem.button else { return }
-        let windows = store.menuQuotaWindows, showsQuota = store.showsQuota, taskCount = store.menuTaskCount
-        guard force || renderedQuotaWindows != windows || renderedShowsQuota != showsQuota
-            || renderedTaskCount != taskCount else { return }
+    private func redrawIcon() { updateStatusImage(store.menu.icon, force: true) }
+
+    private func updateStatusImage(_ icon: MenuBarPresentation.Icon, force: Bool = false) {
+        guard !stopped, let button = statusItem.button, force || renderedIcon != icon else { return }
+        let windows = icon.windows, showsQuota = icon.showsQuota, taskCount = icon.taskCount
         button.image = Self.statusImage(quotaWindows: windows, showsQuota: showsQuota, taskCount: taskCount,
             appearance: button.effectiveAppearance, highlighted: popover.isShown)
         button.alternateImage = Self.statusImage(quotaWindows: windows, showsQuota: showsQuota, taskCount: taskCount,
             highlighted: true)
-        renderedQuotaWindows = windows; renderedShowsQuota = showsQuota; renderedTaskCount = taskCount
+        renderedIcon = icon
     }
 
     private func updateLabel() {
         guard !stopped else { return }
         withObservationTracking {
-            updateStatusImage()
+            let menu = store.menu
+            updateStatusImage(menu.icon)
             // Preserve AppKit's hover tracking when monitoring updates leave the text unchanged.
-            let tooltip = store.menuLabel
+            let tooltip = menu.tooltip
             if statusItem.button?.toolTip != tooltip {
                 statusItem.button?.toolTip = tooltip
+                statusItem.button?.setAccessibilityLabel(menu.accessibilityLabel)
             }
-            statusItem.button?.setAccessibilityLabel(store.menuAccessibilityLabel)
         } onChange: { [weak self] in
             Task { @MainActor in self?.updateLabel() }
         }

@@ -248,7 +248,7 @@ enum Diagnostics {
                     guard await waitFor({ menuWindow?()?.isVisible == true }),
                           let taskOnlyWindow = menuWindow?(), let taskOnlyView = taskOnlyWindow.contentView,
                           menuControl(in: taskOnlyView) != nil,
-                          !MonitorStore.shared.showsQuota, MonitorStore.shared.menuTaskCount == "2" else {
+                          !MonitorStore.shared.showsQuota, MonitorStore.shared.menu.icon.taskCount == "2" else {
                         throw MenuCheckError.invalidTaskState
                     }
                     taskOnlyView.layoutSubtreeIfNeeded()
@@ -370,7 +370,7 @@ enum Diagnostics {
                     toggleMenu?()
                     try await Task.sleep(for: .milliseconds(700))
                     guard let emptyView = menuWindow?()?.contentView, MonitorStore.shared.noSourcesFound,
-                          MonitorStore.shared.menuTaskCount == "0", !MonitorStore.shared.hasSourceWarning else {
+                          MonitorStore.shared.menu.icon.taskCount == "0", !MonitorStore.shared.hasSourceWarning else {
                         throw MenuCheckError.invalidTaskState
                     }
                     try PreviewSupport.saveBitmap(emptyView, to: directory.appendingPathComponent("no-sources-layout.png"))

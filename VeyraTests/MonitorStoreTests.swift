@@ -74,6 +74,21 @@ final class MonitorStoreTests: XCTestCase {
         return QuotaRefresh(account: account, snapshot: QuotaSnapshot(windows: [window],
                             fetchedAt: Date(timeIntervalSince1970: 200), accountID: "account-a"), didRequestQuota: true)
     }
+    func testMenuSeparatesIconFromWarningsAndReadTimestamp() {
+        let store = MonitorStore()
+        store.isPreview = true
+        store.tasksUpdatedAt = .now
+        let original = store.menu
+        store.tasksUpdatedAt = .distantFuture
+        XCTAssertEqual(store.menu, original)
+        store.taskWarning = .historyUnavailable
+        XCTAssertEqual(store.menu.icon, original.icon)
+        XCTAssertNotEqual(store.menu.tooltip, original.tooltip)
+        XCTAssertNotEqual(store.menu.accessibilityLabel, original.accessibilityLabel)
+        store.tasks = [Self.codexTask()]
+        XCTAssertEqual(store.menu.icon.taskCount, "1")
+    }
+
     func testCalibrationInvalidatesChangedAuthenticationBeforeEarlyFailure() async throws {
         for failure: QuotaFailure in [.timeout, .disconnected] {
             let folder = try SQLiteFixture(), fixture = MonitorFixture()
@@ -124,21 +139,21 @@ final class MonitorStoreTests: XCTestCase {
             let store = MonitorStore(fetchQuota: { _ in await fixture.network() },
                                      now: { now }, defaults: defaults(home: folder.home))
             await store.calibrateQuota()
-            XCTAssertEqual(store.menuQuotaWindows.map(\.durationMinutes), [300, 10_080])
-            XCTAssertEqual(store.menuLabel, "5h 80% · Week 3% · Running —")
-            XCTAssertTrue(store.menuAccessibilityLabel.contains("5h 80% · Week 3%"))
+            XCTAssertEqual(store.menu.icon.windows.map(\.durationMinutes), [300, 10_080])
+            XCTAssertEqual(store.menu.tooltip, "5h 80% · Week 3% · Running —")
+            XCTAssertTrue(store.menu.accessibilityLabel.contains("5h 80% · Week 3%"))
             now = now.addingTimeInterval(61)
             await fixture.setNetwork(QuotaRefresh(error: .rpcFailed, didRequestQuota: true))
             await store.calibrateQuota()
-            XCTAssertEqual(store.menuQuotaWindows.count, 2)
-            XCTAssertEqual(store.menuLabel, "5h 80%* · Week 3%* · Running —")
-            XCTAssertTrue(store.menuAccessibilityLabel.contains("5h 80%* · Week 3%*"))
+            XCTAssertEqual(store.menu.icon.windows.count, 2)
+            XCTAssertEqual(store.menu.tooltip, "5h 80%* · Week 3%* · Running —")
+            XCTAssertTrue(store.menu.accessibilityLabel.contains("5h 80%* · Week 3%*"))
             now = now.addingTimeInterval(301)
             await fixture.setNetwork(verifiedQuota)
             await store.calibrateQuota()
-            XCTAssertEqual(store.menuQuotaWindows.count, 1)
-            XCTAssertFalse(store.menuLabel.contains("Week"))
-            XCTAssertFalse(store.menuLabel.contains("*"))
+            XCTAssertEqual(store.menu.icon.windows.count, 1)
+            XCTAssertFalse(store.menu.tooltip.contains("Week"))
+            XCTAssertFalse(store.menu.tooltip.contains("*"))
         }
     }
 
@@ -265,8 +280,8 @@ final class MonitorStoreTests: XCTestCase {
             XCTAssertEqual(store.tasks.map(\.id), ["running"])
             XCTAssertEqual(store.tasks.first?.tokens.total, 456)
             XCTAssertEqual(store.quota.snapshot, online.snapshot)
-            XCTAssertEqual(store.menuQuotaWindows.map(\.remainingPercent), [80])
-            XCTAssertFalse(store.menuLabel.contains("~"))
+            XCTAssertEqual(store.menu.icon.windows.map(\.remainingPercent), [80])
+            XCTAssertFalse(store.menu.tooltip.contains("~"))
         }
         let counts = await fixture.counts(); XCTAssertEqual(counts.1, 1)
         store.stop(); clock.finish(); await drain()
@@ -286,7 +301,7 @@ final class MonitorStoreTests: XCTestCase {
         await store.refreshAll()
         XCTAssertTrue(store.showsQuota)
         await fixture.release(); await request.value
-        XCTAssertEqual(store.menuQuotaWindows.map(\.remainingPercent), [80])
+        XCTAssertEqual(store.menu.icon.windows.map(\.remainingPercent), [80])
         XCTAssertFalse(store.quotaBusy)
         XCTAssertEqual(try String(contentsOf: config, encoding: .utf8), contents)
         store.start(); await store.refreshAll(); await drain()
@@ -294,7 +309,7 @@ final class MonitorStoreTests: XCTestCase {
         var counts = await fixture.counts(); XCTAssertEqual(counts.1, 1)
         clock.advance(1); await drain()
         counts = await fixture.counts(); XCTAssertEqual(counts.1, 2)
-        XCTAssertEqual(store.menuQuotaWindows.map(\.remainingPercent), [80])
+        XCTAssertEqual(store.menu.icon.windows.map(\.remainingPercent), [80])
         store.stop(); clock.finish(); await drain()
     }
 
@@ -413,11 +428,11 @@ final class MonitorStoreTests: XCTestCase {
             return TaskReadResult(tasks: [Self.codexTask()], fetchedAt: .now, warning: nil)
         }, fetchQuota: { _ in await fixture.network() }, defaults: defaults(home: folder.home))
         await store.refreshAll()
-        XCTAssertEqual(store.runningTasks.count, 1)
+        XCTAssertEqual(store.runningCount, 1)
         await fail.set(true)
         await store.refreshAll()
         XCTAssertEqual(store.tasks.map(\.activity), [.unknown])
-        XCTAssertEqual(store.runningTasks.count, 0)
+        XCTAssertEqual(store.runningCount, 0)
         XCTAssertNotNil(store.taskError)
         await fail.set(false)
         await store.refreshAll()
@@ -447,15 +462,15 @@ extension MonitorStoreTests {
         let summary = try XCTUnwrap(store.taskSourceWarningSummary)
         XCTAssertTrue(store.hasSourceWarning)
         XCTAssertEqual(store.taskWarning, .historyUnavailable, "Unproven history fallback remains visible")
-        XCTAssertEqual(store.menuTaskCount, "1")
-        XCTAssertEqual(store.menuLabel.components(separatedBy: summary).count - 1, 1)
+        XCTAssertEqual(store.menu.icon.taskCount, "1")
+        XCTAssertEqual(store.menu.tooltip.components(separatedBy: summary).count - 1, 1)
 
         await broken.set(false)
         await store.refreshAll()
         XCTAssertNil(store.taskSourceWarningSummary)
         XCTAssertFalse(store.hasSourceWarning)
-        XCTAssertEqual(store.menuTaskCount, "1")
-        XCTAssertFalse(store.menuLabel.contains(summary))
+        XCTAssertEqual(store.menu.icon.taskCount, "1")
+        XCTAssertFalse(store.menu.tooltip.contains(summary))
         store.stop()
     }
 }
@@ -476,7 +491,7 @@ extension MonitorStoreTests {
             await store.refreshAll()
             XCTAssertTrue(store.showsQuota)
             XCTAssertEqual(store.quota.snapshot, original)
-            XCTAssertEqual(store.menuQuotaWindows.map(\.remainingPercent), [80])
+            XCTAssertEqual(store.menu.icon.windows.map(\.remainingPercent), [80])
             now = now.addingTimeInterval(61)
             await store.calibrateQuota()
             XCTAssertEqual(try String(contentsOf: config, encoding: .utf8), contents)
@@ -564,7 +579,7 @@ extension MonitorStoreTests {
         counts = await fixture.counts(); XCTAssertEqual(counts.1, 1)
         clock.advance(1); await drain()
         counts = await fixture.counts(); XCTAssertEqual(counts.1, 2)
-        XCTAssertEqual(store.menuQuotaWindows.map(\.remainingPercent), [80])
+        XCTAssertEqual(store.menu.icon.windows.map(\.remainingPercent), [80])
         store.stop(); clock.finish(); await drain()
     }
 
@@ -591,8 +606,8 @@ extension MonitorStoreTests {
         XCTAssertNotNil(store.codexServiceWarning)
         XCTAssertFalse(store.hasSourceWarning, "Quota paths must not change task source health")
         XCTAssertNil(store.taskSourceWarningSummary)
-        XCTAssertFalse(store.menuLabel.contains(L10n.text("Some task data is unavailable. Running count may be incomplete.")))
-        XCTAssertTrue(store.menuLabel.contains(try XCTUnwrap(store.codexServiceWarning)))
+        XCTAssertFalse(store.menu.tooltip.contains(L10n.text("Some task data is unavailable. Running count may be incomplete.")))
+        XCTAssertTrue(store.menu.tooltip.contains(try XCTUnwrap(store.codexServiceWarning)))
         try FileManager.default.createSymbolicLink(at: executable, withDestinationURL: URL(fileURLWithPath: "/usr/bin/true"))
         await store.refreshAll()
         XCTAssertTrue(store.showsQuota)
@@ -602,7 +617,7 @@ extension MonitorStoreTests {
         XCTAssertFalse(store.quotaBusy)
         clock.advance(60)
         await store.calibrateQuota()
-        XCTAssertEqual(store.menuQuotaWindows.map(\.remainingPercent), [80])
+        XCTAssertEqual(store.menu.icon.windows.map(\.remainingPercent), [80])
         store.stop(); clock.finish(); await drain()
     }
 
@@ -622,9 +637,9 @@ extension MonitorStoreTests {
         await old.waitUntilHeld()
         store.saveSettings(home: newHome.home.path, executable: "/usr/bin/true")
         await store.calibrateQuota()
-        XCTAssertEqual(store.menuQuotaWindows.map(\.remainingPercent), [40])
+        XCTAssertEqual(store.menu.icon.windows.map(\.remainingPercent), [40])
         await old.release(); await pending.value
-        XCTAssertEqual(store.menuQuotaWindows.map(\.remainingPercent), [40])
+        XCTAssertEqual(store.menu.icon.windows.map(\.remainingPercent), [40])
         store.stop(); clock.finish(); await drain()
     }
 }

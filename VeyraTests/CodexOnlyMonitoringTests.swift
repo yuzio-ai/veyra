@@ -27,12 +27,12 @@ final class CodexOnlyMonitoringTests: XCTestCase {
                 }, fetchQuota: { _ in QuotaRefresh(error: .notLoggedIn) },
                     defaults: defaults(home: folder.home), inspectServices: { _ in services },
                     resolveLocation: { [home = folder.home] _, _ in CodexLocation(home: home, executable: nil) })
-                XCTAssertEqual(store.menuTaskCount, "—")
+                XCTAssertEqual(store.menu.icon.taskCount, "—")
                 await store.refreshAll()
                 XCTAssertEqual(store.showsQuota, services)
-                XCTAssertEqual(store.menuTaskCount, missingData ? "0" : "1")
+                XCTAssertEqual(store.menu.icon.taskCount, missingData ? "0" : "1")
                 XCTAssertEqual(store.noSourcesFound, missingData && !services)
-                XCTAssertEqual(store.codexHasNoTaskData, missingData && services)
+                XCTAssertEqual(store.hasNoTaskData, missingData && services)
                 XCTAssertTrue(store.sourceDetectionFinished)
                 XCTAssertFalse(store.hasSourceWarning)
                 if !missingData {
@@ -54,7 +54,8 @@ final class CodexOnlyMonitoringTests: XCTestCase {
             inspectServices: { _ in false },
             resolveLocation: { [home = folder.home] _, _ in CodexLocation(home: home, executable: nil) })
         await store.refreshAll()
-        XCTAssertEqual(store.runningTasks.map(\.id), ["fixture"])
+        XCTAssertEqual(store.runningCount, 1)
+        XCTAssertEqual(store.tasks.map(\.id), ["fixture"])
         XCTAssertFalse(store.hasSourceWarning)
         XCTAssertEqual(defaults.string(forKey: "dshHome"), oldPath)
         store.saveSettings(home: folder.home.path, executable: "")
@@ -79,7 +80,7 @@ final class CodexOnlyMonitoringTests: XCTestCase {
         XCTAssertTrue(store.taskAncestors.isEmpty)
         XCTAssertNil(store.tasksUpdatedAt)
         XCTAssertFalse(store.hasTaskSnapshot)
-        XCTAssertEqual(store.menuTaskCount, "—")
+        XCTAssertEqual(store.menu.icon.taskCount, "—")
         XCTAssertFalse(store.sourceDetectionFinished)
     }
 

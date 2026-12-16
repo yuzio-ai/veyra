@@ -2141,23 +2141,6 @@
         }
       }
     },
-    "Quota — · Running —" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Quota — · Running —"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "额度 — · 运行 —"
-          }
-        }
-      }
-    },
     "Quota request unauthorized. Check your Codex sign-in." : {
       "extractionState" : "manual",
       "localizations" : {

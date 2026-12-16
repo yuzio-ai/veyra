@@ -4,18 +4,35 @@ import Observation
 @MainActor @Observable
 final class MonitorStore {
     static let shared = MonitorStore()
-    var quota = QuotaDisplayState() { didSet { updateMenuLabel() } }
-    var tasks: [TaskSnapshot] = [] { didSet { updateMenuLabel() } }
-    var taskAncestors: [TaskReference] = []
-    var hasTaskSnapshot = false
+    var quota = QuotaDisplayState()
+    var tasks: [TaskSnapshot] = [] {
+        didSet {
+            cachedList = nil
+            let count = tasks.count { $0.activity == .running }
+            if runningCount != count { runningCount = count }
+        }
+    }
+    var taskAncestors: [TaskReference] = [] { didSet { cachedList = nil } }
+    private(set) var runningCount = 0
+    @ObservationIgnored private var cachedList: TaskListPresentation?
+
+    var taskList: TaskListPresentation {
+        // Observe both inputs even on cache hits. Background polling needs only the count.
+        let tasks = tasks, ancestors = taskAncestors
+        if let cachedList { return cachedList }
+        let list = TaskListPresentation(tasks: tasks, ancestors: ancestors)
+        cachedList = list
+        return list
+    }
+
+    private(set) var hasTaskSnapshot = false
     @ObservationIgnored var tasksUpdatedAt: Date? {
         didSet {
             if hasTaskSnapshot != (tasksUpdatedAt != nil) { hasTaskSnapshot = tasksUpdatedAt != nil }
-            updateMenuLabel()
         }
     }
-    var taskError: String? { didSet { updateMenuLabel() } }
-    var taskWarning: TaskReadWarning? { didSet { updateMenuLabel() } }
+    var taskError: String?
+    var taskWarning: TaskReadWarning?
     var quotaBusy = false
     var tasksBusy = false
     var panelVisible = false
@@ -26,18 +43,14 @@ final class MonitorStore {
     private(set) var configurationState: CodexConfigurationState = .detecting
     private(set) var configurationLocation: CodexLocation?
     var hasManualPaths: Bool { !homePath.isEmpty || !executablePath.isEmpty }
-    private(set) var codexServiceWarning: String? { didSet { updateMenuLabel() } }
+    private(set) var codexServiceWarning: String?
     @ObservationIgnored private var previouslyHadCodexServices = false
-    var codexReadState: TaskSourceReadState = .detecting { didSet { updateMenuLabel() } }
-    private(set) var codexServicesAvailable = false { didSet { updateMenuLabel() } }
-    var isPreview = false { didSet { updateMenuLabel() } }
-    @ObservationIgnored private var codexReadAt: Date?
+    var taskReadState: TaskSourceReadState = .detecting
+    private(set) var codexServicesAvailable = false
+    var isPreview = false
     @ObservationIgnored private let resolveLocation: @Sendable (String, String) -> CodexLocation
     @ObservationIgnored private let inspectServices: @Sendable (CodexLocation) -> Bool
 
-    private(set) var menuLabel = L10n.text("Quota — · Running —")
-
-    @ObservationIgnored private var quotaState = QuotaDisplayState()
     @ObservationIgnored private var calibrationPolicy = QuotaCalibrationPolicy()
     @ObservationIgnored private var calibrationTask: Task<Void, Never>?
     @ObservationIgnored private var quotaPollingTask: Task<Void, Never>?
@@ -54,11 +67,8 @@ final class MonitorStore {
     @ObservationIgnored private var authStamp: String?
     @ObservationIgnored private var suspended = false
     @ObservationIgnored private var attemptedLocalRead = false
-    /// Reader outputs remain separate from project-resolved presentation snapshots.
-    @ObservationIgnored private var codexTasks: [TaskSnapshot] = []
-    @ObservationIgnored private var codexAncestors: [TaskReference] = []
+    @ObservationIgnored private let projectResolver = TaskProjectResolver()
     @ObservationIgnored private let readLocal: @Sendable (URL) async throws -> TaskReadResult
-    @ObservationIgnored private let resolveProjects: @Sendable ([TaskSnapshot], [TaskReference], URL) async -> TaskProjectResolution
     @ObservationIgnored private let fetchQuota: @Sendable (CodexLocation) async -> QuotaRefresh
     @ObservationIgnored private let now: @MainActor () -> Date
     @ObservationIgnored private let clock: PollingClock
@@ -68,7 +78,6 @@ final class MonitorStore {
     }
 
     init(readLocal: (@Sendable (URL) async throws -> TaskReadResult)? = nil,
-         resolveProjects: (@Sendable ([TaskSnapshot], [TaskReference], URL) async -> TaskProjectResolution)? = nil,
          fetchQuota: (@Sendable (CodexLocation) async -> QuotaRefresh)? = nil,
          clock: PollingClock = .continuous(), now: @escaping @MainActor () -> Date = Date.init,
          defaults: UserDefaults = .standard,
@@ -82,8 +91,6 @@ final class MonitorStore {
         self.validatePath = validatePath
         let reader = LocalTaskReader()
         self.readLocal = readLocal ?? { try await reader.fetch(home: $0) }
-        let projectResolver = TaskProjectResolver()
-        self.resolveProjects = resolveProjects ?? { await projectResolver.resolve(tasks: $0, ancestors: $1, home: $2) }
         self.fetchQuota = fetchQuota ?? { location in
             let client = AppServerClient()
             let result = await client.fetch(location: location)
@@ -95,46 +102,35 @@ final class MonitorStore {
         executablePath = defaults.string(forKey: "codexExecutable") ?? ""
         codexServicesAvailable = inspectServices(resolveLocation(homePath, executablePath))
         previouslyHadCodexServices = codexServicesAvailable
-        updateMenuLabel()
     }
     var location: CodexLocation { resolveLocation(homePath, executablePath) }
-    var runningTasks: [TaskSnapshot] { tasks.filter { $0.activity == .running } }
-    var canUseCodexServices: Bool { isPreview ? previewCodexServicesAvailable : codexServicesAvailable }
-    var previewCodexServicesAvailable = true { didSet { updateMenuLabel() } }
-    var showsQuota: Bool { canUseCodexServices }
+    var showsQuota: Bool { isPreview ? previewCodexServicesAvailable : codexServicesAvailable }
+    var previewCodexServicesAvailable = true
     /// Task health is independent of the executable paths used for online quota.
     var hasSourceWarning: Bool { taskError != nil || taskWarning != nil }
     var taskSourceWarningSummary: String? {
         hasSourceWarning ? L10n.text("Some task data is unavailable. Running count may be incomplete.") : nil
     }
-    var sourceDetectionFinished: Bool { codexReadState != .detecting }
-    var noSourcesFound: Bool { codexReadState == .notFound && !canUseCodexServices }
-    var codexHasNoTaskData: Bool { codexReadState == .notFound && canUseCodexServices }
-    var menuQuotaWindows: [QuotaWindow] { showsQuota ? (quota.snapshot?.menuWindows ?? []) : [] }
-    var menuTaskCount: String {
-        hasTaskSnapshot || codexReadState == .notFound ? String(runningTasks.count) : "—"
-    }
+    var sourceDetectionFinished: Bool { taskReadState != .detecting }
+    var noSourcesFound: Bool { taskReadState == .notFound && !showsQuota }
+    var hasNoTaskData: Bool { taskReadState == .notFound && showsQuota }
     var pollingSeconds: Int {
-        Int(TaskPollingPolicy.interval(panelVisible: panelVisible, hasRunningTasks: !runningTasks.isEmpty).components.seconds)
+        Int(TaskPollingPolicy.interval(panelVisible: panelVisible, hasRunningTasks: runningCount > 0).components.seconds)
     }
 
-    var menuAccessibilityLabel: String {
-        L10n.text("Veyra, \(menuLabel)")
+    var menu: MenuBarPresentation {
+        let count = hasTaskSnapshot || taskReadState == .notFound ? String(runningCount) : "—"
+        let windows = showsQuota ? quota.snapshot?.menuWindows ?? [] : []
+        let marker = quota.error == nil ? "" : "*"
+        let quotaLabel = windows.isEmpty ? L10n.text("Quota —") : windows.map {
+            "\($0.durationLabel) \(DisplayFormat.percent($0.remainingPercent))\(marker)"
+        }.joined(separator: " · ")
+        let label = showsQuota ? L10n.text("\(quotaLabel) · Running \(count)") : L10n.text("Running \(count)")
+        let tooltip = [label, taskSourceWarningSummary, codexServiceWarning].compactMap { $0 }.joined(separator: " · ")
+        return MenuBarPresentation(icon: .init(windows: windows, showsQuota: showsQuota, taskCount: count),
+                                   tooltip: tooltip)
     }
 
-    private func updateMenuLabel() {
-        let quotaLabel: String
-        if showsQuota, !menuQuotaWindows.isEmpty {
-            let marker = quota.error == nil ? "" : "*"
-            quotaLabel = menuQuotaWindows.map {
-                "\($0.durationLabel) \(DisplayFormat.percent($0.remainingPercent))\(marker)"
-            }.joined(separator: " · ")
-        } else { quotaLabel = L10n.text("Quota —") }
-        let label = showsQuota ? L10n.text("\(quotaLabel) · Running \(menuTaskCount)") : L10n.text("Running \(menuTaskCount)")
-        let notices = [taskSourceWarningSummary, codexServiceWarning].compactMap { $0 }
-        let status = ([label] + notices).joined(separator: " · ")
-        if menuLabel != status { menuLabel = status }
-    }
     func start() {
         guard !isPreview else { return }
         lifecycleRevision += 1
@@ -145,14 +141,14 @@ final class MonitorStore {
     func stop() {
         lifecycleRevision += 1
         automaticQuotaEnabled = false
-        quotaPollingTask?.cancel(); quotaPollingTask = nil; quotaWakeAt = nil
+        cancelQuotaWait()
         scheduler.stop()
     }
     func setPanelVisible(_ visible: Bool) {
         guard panelVisible != visible else { return }
         panelVisible = visible
         guard !isPreview else { return }
-        scheduler.update(panelVisible: visible, hasRunningTasks: !runningTasks.isEmpty)
+        scheduler.update(panelVisible: visible, hasRunningTasks: runningCount > 0)
     }
     func sleep() { suspended = true; stop() }
     func wake() { start() }
@@ -187,11 +183,12 @@ final class MonitorStore {
             self.nextCalibrationAt = self.calibrationPolicy.nextAllowedAt
             let currentAuth = AppServerClient.authenticationStamp(at: location.home)
             if serviceVersion == self.serviceRevision, self.showsQuota {
+                var next = self.quota
                 if currentAuth != initialAuth {
-                    self.quotaState.invalidateAccount()
-                    self.quotaState.error = L10n.text("Your sign-in has changed. Sync quota again.")
-                } else { self.quotaState.apply(result) }
-                self.publishQuota()
+                    next.invalidateAccount()
+                    next.error = L10n.text("Your sign-in has changed. Sync quota again.")
+                } else { next.apply(result) }
+                if next != self.quota { self.quota = next }
             }
             self.authStamp = currentAuth
             self.quotaBusy = false
@@ -203,7 +200,8 @@ final class MonitorStore {
     }
     private func refreshLocal() async {
         let version = revision, location = location
-        var ancestors = codexAncestors
+        let input: [TaskSnapshot], ancestors: [TaskReference]
+        var stateDatabase: URL?
         guard !suspended else { return }
         refreshServiceAvailability()
         if !attemptedLocalRead { tasksBusy = true; attemptedLocalRead = true }
@@ -211,11 +209,11 @@ final class MonitorStore {
         do {
             let result = try await readLocal(location.home)
             guard version == revision else { return }
-            codexTasks = result.tasks
-            codexAncestors = result.ancestors
+            stateDatabase = result.stateDatabase
+            input = result.tasks
             ancestors = result.ancestors
-            codexReadAt = result.fetchedAt
-            codexReadState = .available
+            tasksUpdatedAt = result.fetchedAt
+            if taskReadState != .available { taskReadState = .available }
             if taskWarning != result.warning { taskWarning = result.warning }
             if taskError != nil { taskError = nil }
         } catch {
@@ -223,52 +221,60 @@ final class MonitorStore {
             let missing = error is LocalTaskReadFailure
             let homeMissing: Bool
             if case LocalTaskReadFailure.homeMissing = error { homeMissing = true } else { homeMissing = false }
-            let expected = codexReadAt != nil || (homeMissing && hasManualPaths)
+            let expected = hasTaskSnapshot || (homeMissing && hasManualPaths)
             let message: String? = missing && !expected ? nil
                 : L10n.text("Unable to read Codex task records. Check its data directory.")
-            codexReadState = missing && !expected ? .notFound : .failed
+            let state: TaskSourceReadState = missing && !expected ? .notFound : .failed
+            if taskReadState != state { taskReadState = state }
             if taskError != message { taskError = message }
-            taskWarning = nil
-            codexTasks = codexTasks.map { task in
+            if taskWarning != nil { taskWarning = nil }
+            // The resolver overwrites every assignment, including cached ancestors.
+            ancestors = taskAncestors
+            input = tasks.map { task in
                 var copy = task; copy.activity = .unknown
                 return copy
             }
         }
-        tasksUpdatedAt = codexReadAt
-        let resolved = await resolveProjects(codexTasks, ancestors, location.home)
+        let resolved = await projectResolver.resolve(tasks: input, ancestors: ancestors, home: location.home,
+                                                     stateDatabase: stateDatabase)
         guard version == revision else { return }
         if taskAncestors != resolved.ancestors { taskAncestors = resolved.ancestors }
         if tasks != resolved.tasks { tasks = resolved.tasks }
         if tasksBusy { tasksBusy = false }
-        scheduler.update(panelVisible: panelVisible, hasRunningTasks: !runningTasks.isEmpty)
+        scheduler.update(panelVisible: panelVisible, hasRunningTasks: runningCount > 0)
         scheduleQuotaRefresh()
     }
 
     /// Check service paths independently of local task database availability.
     func refreshServiceAvailability() {
+        let location = location
         let available = inspectServices(location)
         let expectsServices = !executablePath.isEmpty || previouslyHadCodexServices
             || (!homePath.isEmpty && location.executable != nil)
-        codexServiceWarning = !available && expectsServices
+        let warning = !available && expectsServices
             ? L10n.text("Codex quota is unavailable. Check its paths in Settings.") : nil
+        if codexServiceWarning != warning { codexServiceWarning = warning }
         if available { previouslyHadCodexServices = true }
-        let availabilityChanged = available != codexServicesAvailable
-        if availabilityChanged {
-            codexServicesAvailable = available
-            serviceRevision += 1
-            quotaState = QuotaDisplayState(); publishQuota()
-            quotaPollingTask?.cancel(); quotaPollingTask = nil; quotaWakeAt = nil
-        }
-        guard availabilityChanged else { return }
+        guard available != codexServicesAvailable else { return }
+        codexServicesAvailable = available
+        serviceRevision += 1
+        quota = QuotaDisplayState()
+        cancelQuotaWait()
         scheduleQuotaRefresh()
+    }
+
+    private func cancelQuotaWait() {
+        quotaPollingTask?.cancel()
+        quotaPollingTask = nil
+        quotaWakeAt = nil
     }
 
     private func scheduleQuotaRefresh() {
         guard automaticQuotaEnabled, !suspended, !isPreview, showsQuota, !quotaBusy else {
-            quotaPollingTask?.cancel(); quotaPollingTask = nil; quotaWakeAt = nil
+            cancelQuotaWait()
             return
         }
-        let interval: TimeInterval = runningTasks.isEmpty ? 3600 : 60
+        let interval: TimeInterval = runningCount == 0 ? 3600 : 60
         let due = max(lastQuotaAttemptAt?.addingTimeInterval(interval) ?? now(),
                       calibrationPolicy.nextAllowedAt ?? .distantPast)
         guard quotaWakeAt != due || quotaPollingTask == nil else { return }
@@ -288,19 +294,12 @@ final class MonitorStore {
     private func checkAuthentication(at home: URL) -> String {
         let stamp = AppServerClient.authenticationStamp(at: home)
         if let authStamp, authStamp != stamp {
-            quotaState.invalidateAccount()
-            quotaState.error = nil
-            publishQuota()
+            quota = QuotaDisplayState()
         }
         authStamp = stamp
         return stamp
     }
-    private func publishQuota() {
-        if quota.snapshot != quotaState.snapshot || quota.account != quotaState.account || quota.error != quotaState.error
-            || quota.resetCredits != quotaState.resetCredits {
-            quota = quotaState
-        }
-    }
+
     func displayedPath(for field: CodexPathField) -> String {
         switch field {
         case .home: homePath.isEmpty ? configurationLocation?.home.path ?? "" : homePath
@@ -352,14 +351,12 @@ final class MonitorStore {
         executablePath = executable.trimmingCharacters(in: .whitespacesAndNewlines)
         defaults.set(homePath, forKey: "codexHome")
         defaults.set(executablePath, forKey: "codexExecutable")
-        quotaState = QuotaDisplayState(); quota = quotaState
+        quota = QuotaDisplayState()
         calibrationPolicy = QuotaCalibrationPolicy(); nextCalibrationAt = nil; authStamp = nil
         lastQuotaAttemptAt = nil; serviceRevision += 1
         tasks = []
-        codexReadAt = nil; tasksUpdatedAt = nil
-        taskError = nil; taskWarning = nil; codexReadState = .detecting
-        codexTasks = []
-        codexAncestors = []
+        tasksUpdatedAt = nil
+        taskError = nil; taskWarning = nil; taskReadState = .detecting
         taskAncestors = []
         quotaBusy = false; tasksBusy = false
         refreshServiceAvailability()
@@ -373,4 +370,15 @@ final class MonitorStore {
             self.start()
         }
     }
+}
+
+struct MenuBarPresentation: Equatable {
+    struct Icon: Equatable {
+        let windows: [QuotaWindow]
+        let showsQuota: Bool
+        let taskCount: String
+    }
+    let icon: Icon
+    let tooltip: String
+    var accessibilityLabel: String { L10n.text("Veyra, \(tooltip)") }
 }

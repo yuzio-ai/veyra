@@ -170,3 +170,177 @@ struct TaskStatisticLine: View {
         .accessibilityElement(children: .contain)
     }
 }
+
+struct TaskTokenSummary: View {
+    let taskID: String
+    let title: String
+    let tokens: TokenUsage
+    let isSubagent: Bool
+    @Binding var expanded: Bool
+
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            TaskTokenSummaryLabel(tokens: tokens, isSubagent: isSubagent, expanded: expanded, stacked: false)
+            TaskTokenSummaryLabel(tokens: tokens, isSubagent: isSubagent, expanded: expanded, stacked: true)
+        }
+        .frame(maxWidth: .infinity, minHeight: 22)
+        .accessibilityHidden(true)
+        .overlay {
+            TaskTokenDisclosure(identifier: "monitor.tokens.\(taskID)",
+                label: L10n.text("\(title), total token breakdown"),
+                value: L10n.text("\(TaskTokenText.totalHelp(tokens)), \(TaskTokenText.cacheHit(tokens)), \(expanded ? L10n.text("Expanded") : L10n.text("Collapsed"))"),
+                help: L10n.text("\(TaskTokenText.totalHelp(tokens)), \(TaskTokenText.cacheHit(tokens))")) { expanded.toggle() }
+        }
+    }
+}
+
+private struct TaskTokenSummaryLabel: View {
+    let tokens: TokenUsage
+    let isSubagent: Bool
+    let expanded: Bool
+    let stacked: Bool
+
+    var body: some View {
+        VStack(alignment: .trailing, spacing: 4) {
+            HStack(spacing: 5) {
+                Image(systemName: "cylinder").font(.system(size: 11))
+                Text("Cumulative tokens")
+                    .font(.system(size: 11, weight: .medium)).fixedSize()
+                Spacer(minLength: 2)
+                Text(DisplayFormat.tokens(tokens.total.flatMap { $0 >= 0 ? $0 : nil }))
+                    .font(.system(size: 14, weight: .medium)).monospacedDigit().fixedSize()
+                if !stacked {
+                    Text("·").foregroundStyle(.tertiary)
+                    Text(TaskTokenText.cacheHit(tokens)).font(.system(size: 11))
+                        .foregroundStyle(.secondary).monospacedDigit().fixedSize()
+                }
+                Image(systemName: expanded ? "chevron.up" : "chevron.down")
+                    .font(.system(size: 9, weight: .semibold)).foregroundStyle(.secondary)
+            }
+            if stacked {
+                Text(TaskTokenText.cacheHit(tokens)).font(.system(size: 11))
+                    .foregroundStyle(.secondary).monospacedDigit()
+            }
+        }
+    }
+}
+
+/// Keep the SwiftUI label with a native keyboard-focusable disclosure control.
+private struct TaskTokenDisclosure: NSViewRepresentable {
+    let identifier: String
+    let label: String
+    let value: String
+    let help: String
+    var action: @MainActor () -> Void
+
+    @MainActor final class Coordinator: NSObject {
+        var action: @MainActor () -> Void
+        init(action: @escaping @MainActor () -> Void) { self.action = action }
+        @objc func invoke() { action() }
+    }
+
+    func makeCoordinator() -> Coordinator { Coordinator(action: action) }
+    func makeNSView(context: Context) -> TaskTokenNativeButton {
+        let button = TaskTokenNativeButton(title: "", target: context.coordinator, action: #selector(Coordinator.invoke))
+        button.isBordered = false
+        button.isTransparent = true
+        button.focusRingType = .exterior
+        return button
+    }
+    func updateNSView(_ button: TaskTokenNativeButton, context: Context) {
+        context.coordinator.action = action
+        button.setAccessibilityIdentifier(identifier)
+        button.setAccessibilityLabel(label)
+        button.spokenValue = value
+        button.toolTip = help
+    }
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: TaskTokenNativeButton, context: Context) -> CGSize? {
+        CGSize(width: proposal.width ?? PanelSizing.width - 60, height: proposal.height ?? 22)
+    }
+}
+
+private final class TaskTokenNativeButton: MonitorNativeButton {
+    var spokenValue = ""
+    override var acceptsFirstResponder: Bool { true }
+    override func accessibilityValue() -> Any? { spokenValue }
+    override func keyDown(with event: NSEvent) {
+        if event.keyCode == 49 || event.keyCode == 36 {
+            if !event.isARepeat { performClick(nil) }
+        } else { super.keyDown(with: event) }
+    }
+}
+
+struct TaskTokenDetails: View {
+    let task: TaskSnapshot
+    private var tokens: TokenUsage { task.tokens }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            if let role = TaskText.nonempty(task.agentRole) {
+                Text(L10n.text("\(L10n.text("Role")): \(role)"))
+                    .font(.system(size: 11)).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+            }
+            TaskUsageSectionTitle(title: "Usage details", symbol: "chart.bar")
+            VStack(spacing: 6) {
+                TaskTokenDetailLine(label: "Cache read", value: tokens.cachedInput)
+                TaskTokenDetailLine(label: "Uncached input", value: tokens.uncachedInput)
+                TaskOutputDetailLine(tokens: tokens)
+            }
+            TaskAPICostView(task: task)
+            TaskSessionStatisticsView(taskID: task.id, source: task.apiCostSource,
+                updatedAt: task.rolloutModifiedAt ?? task.updatedAt, tokens: task.tokens, fixture: task.sessionStatistics)
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("monitor.token-details.\(task.id)")
+    }
+}
+
+private struct TaskTokenDetailLine: View {
+    let label: LocalizedStringKey
+    let value: Int64?
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 6) {
+            Text(label).foregroundStyle(.secondary)
+            Spacer(minLength: 0)
+            Text(TaskTokenText.count(value)).monospacedDigit().fixedSize()
+        }
+        .font(.system(size: 11))
+        .accessibilityElement(children: .combine)
+    }
+}
+
+private struct TaskOutputDetailLine: View {
+    let tokens: TokenUsage
+
+    var body: some View {
+        HStack(alignment: .firstTextBaseline, spacing: 6) {
+            Text("Output (including reasoning)").foregroundStyle(.secondary)
+            Spacer(minLength: 0)
+            TaskOutputNumbers(output: TaskTokenText.count(tokens.output),
+                              reasoning: L10n.text("(\(TaskTokenText.count(tokens.includedReasoningOutput)))"))
+        }
+        .font(.system(size: 11))
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel(TaskTokenText.outputAccessibility(tokens))
+    }
+}
+
+private struct TaskOutputNumbers: View {
+    let output: String
+    let reasoning: String
+
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 3) {
+                Text(output).monospacedDigit()
+                Text(reasoning).foregroundStyle(.secondary).monospacedDigit()
+            }.fixedSize()
+            VStack(alignment: .trailing, spacing: 2) {
+                Text(output).monospacedDigit().fixedSize()
+                Text(reasoning).foregroundStyle(.secondary).monospacedDigit().fixedSize()
+            }
+        }
+    }
+}
