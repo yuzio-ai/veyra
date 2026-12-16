@@ -14,7 +14,12 @@ final class KeyboardFocusFixtureHost: NSObject, NSApplicationDelegate {
     private var stableReadinessTicks = 0
     private var stableRequestTicks = 0
 
-    init(directory: URL) { self.directory = directory }
+    private let lease: String
+
+    init(directory: URL, lease: String) {
+        self.directory = directory
+        self.lease = lease
+    }
 
     func applicationDidBecomeActive(_ notification: Notification) { traceState("became active") }
     func applicationDidResignActive(_ notification: Notification) { traceState("resigned active") }
@@ -33,9 +38,7 @@ final class KeyboardFocusFixtureHost: NSObject, NSApplicationDelegate {
     }
 
     @objc private func tick() {
-        let arguments = CommandLine.arguments
-        guard let index = arguments.firstIndex(of: "--preview-lease"), arguments.indices.contains(index + 1),
-              (try? String(contentsOf: directory.appendingPathComponent("active-lease"), encoding: .utf8)) == arguments[index + 1] else {
+        guard (try? String(contentsOf: directory.appendingPathComponent("active-lease"), encoding: .utf8)) == lease else {
             timer?.invalidate(); NSApp.terminate(nil); return
         }
         if !announcedReady {
@@ -45,7 +48,7 @@ final class KeyboardFocusFixtureHost: NSObject, NSApplicationDelegate {
             stableReadinessTicks = isFrontmost && window?.isKeyWindow == true ? stableReadinessTicks + 1 : 0
             if stableReadinessTicks >= 3 {
                 do {
-                    try arguments[index + 1].write(to: directory.appendingPathComponent("host-ready"), atomically: true, encoding: .utf8)
+                    try lease.write(to: directory.appendingPathComponent("host-ready"), atomically: true, encoding: .utf8)
                     announcedReady = true
                 } catch { timer?.invalidate(); NSApp.terminate(nil); return }
             }
@@ -68,7 +71,7 @@ final class KeyboardFocusFixtureHost: NSObject, NSApplicationDelegate {
         guard stableRequestTicks >= 3 else { return }
         guard let data = try? Data(contentsOf: parent.appendingPathComponent("process.json")),
               let receipt = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
-              receipt["token"] as? String == arguments[index + 1],
+              receipt["token"] as? String == lease,
               let rawPID = receipt["pid"] as? Int, let target = NSRunningApplication(processIdentifier: pid_t(rawPID)) else {
             trace("parent identity unavailable after settled focus")
             return

@@ -3,39 +3,23 @@ import AppKit
 
 @MainActor
 enum Diagnostics {
-    static var menuWindow: (() -> NSWindow?)?
-    static var toggleMenu: (() -> Void)?
-
-    static func traceMenuFocus(_ phase: String) {
-        guard CommandLine.arguments.contains("--exercise-menu-to") else { return }
-        let window = menuWindow?()
+    static func traceMenuFocus(_ phase: String, window: NSWindow?) {
         print("Menu focus \(ProcessInfo.processInfo.systemUptime): \(phase), active=\(NSApp.isActive), key=\(window?.isKeyWindow == true), visible=\(window?.isVisible == true), front=\(NSWorkspace.shared.frontmostApplication?.bundleIdentifier ?? "unknown")")
     }
 
     /// The fixed LaunchServices runner revokes this lease on timeout/interruption.
     /// Record identity before checking it, so even a delayed launch cannot outlive the runner.
-    static func validatePreviewLease() throws {
-        let arguments = CommandLine.arguments
-        guard let index = arguments.firstIndex(of: "--preview-lease") else {
-            if arguments.contains("--preview-focus-host") { throw MenuCheckError.invalidLease }
-            return
+    static func validatePreviewLease(_ options: AppArguments) throws {
+        guard let token = options.lease else { return }
+        guard UUID(uuidString: token) != nil else { throw MenuCheckError.invalidLease }
+        let directory: URL
+        switch options.mode {
+        case .focusHost(let url, _), .render(let url): directory = url
+        case .menu where options.exitAfterChecks:
+            guard let url = options.exercise else { throw MenuCheckError.invalidLease }
+            directory = url
+        default: throw MenuCheckError.invalidLease
         }
-        guard arguments.indices.contains(index + 1), UUID(uuidString: arguments[index + 1]) != nil else {
-            throw MenuCheckError.invalidLease
-        }
-        let destination: Int
-        if let host = arguments.firstIndex(of: "--preview-focus-host") {
-            destination = host
-        } else if let render = arguments.firstIndex(of: "--render-previews"), PreviewSupport.menuScenario == nil {
-            destination = render
-        } else if let exercise = arguments.firstIndex(of: "--exercise-menu-to"),
-                  PreviewSupport.menuScenario != nil, arguments.contains("--exit-after-menu-checks"),
-                  !arguments.contains("--render-previews") {
-            destination = exercise
-        } else { throw MenuCheckError.invalidLease }
-        guard arguments.indices.contains(destination + 1) else { throw MenuCheckError.invalidLease }
-        let directory = URL(fileURLWithPath: arguments[destination + 1], isDirectory: true)
-        let token = arguments[index + 1]
         let receipt: [String: Any] = ["pid": ProcessInfo.processInfo.processIdentifier, "group": getpgrp(), "token": token]
         // The runner owns this directory. A delayed launch must not recreate it after cleanup.
         try JSONSerialization.data(withJSONObject: receipt, options: [.sortedKeys])
@@ -46,14 +30,15 @@ enum Diagnostics {
     }
     /// Opt-in interaction smoke test against the actual menu window, not a substitute window.
     /// Images remain layout-only; this never requests screen recording permission.
-    static func exerciseNextMenu(to directory: URL) {
+    static func exerciseNextMenu(_ menu: MenuBarController, to directory: URL,
+                                 configuration: MenuBarController.Configuration, exitAfterChecks: Bool) {
         Task { @MainActor in
             let center = NotificationCenter.default
             let focusObservers = [NSApplication.didBecomeActiveNotification, NSApplication.didResignActiveNotification,
                                   NSWindow.didBecomeKeyNotification, NSWindow.didResignKeyNotification].map { name in
                 center.addObserver(forName: name, object: nil, queue: .main) { notification in
                     let phase = notification.name.rawValue
-                    MainActor.assumeIsolated { traceMenuFocus(phase) }
+                    MainActor.assumeIsolated { traceMenuFocus(phase, window: menu.window) }
                 }
             }
             defer { focusObservers.forEach { center.removeObserver($0) } }
@@ -61,25 +46,25 @@ enum Diagnostics {
                 try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
                 for _ in 0..<300 {
                     try await Task.sleep(for: .milliseconds(200))
-                    guard let window = menuWindow?(), window.isVisible,
+                    guard let window = menu.window, window.isVisible,
                           let view = window.contentView else { continue }
                     try await Task.sleep(for: .milliseconds(700))
                     let effectiveAppearance = view.effectiveAppearance.name
-                    guard let requestedAppearance = PreviewSupport.menuAppearance,
+                    guard let requestedAppearance = configuration.appearance,
                           let resolvedAppearance = NSAppearance(named: requestedAppearance)?.name,
                           effectiveAppearance == resolvedAppearance else {
-                        print("Menu appearance mismatch: requested=\(PreviewSupport.menuAppearance?.rawValue ?? "none"), resolved=\(PreviewSupport.menuAppearance.flatMap { NSAppearance(named: $0)?.name.rawValue } ?? "none"), effective=\(effectiveAppearance.rawValue)")
+                        print("Menu appearance mismatch: requested=\(configuration.appearance?.rawValue ?? "none"), resolved=\(configuration.appearance.flatMap { NSAppearance(named: $0)?.name.rawValue } ?? "none"), effective=\(effectiveAppearance.rawValue)")
                         throw MenuCheckError.appearanceMismatch
                     }
-                    guard let scroll = scrollView(in: view), let document = scroll.documentView else {
+                    guard let scroll = InteractionTestSupport.scrollView(in: view), let document = scroll.documentView else {
                         throw MenuCheckError.missingScrollView
                     }
                     var records: [[String: Any]] = [["position": "appearance",
                         "requestedAppearance": requestedAppearance.rawValue,
                         "resolvedAppearance": resolvedAppearance.rawValue,
                         "effectiveAppearance": effectiveAppearance.rawValue,
-                        "increasedContrast": PreviewSupport.menuIncreasedContrast,
-                        "reduceTransparency": PreviewSupport.menuReduceTransparency]]
+                        "increasedContrast": configuration.increasedContrast,
+                        "reduceTransparency": configuration.reduceTransparency]]
                     let originalHeight = window.frame.height
                     let maximumOffset = max(0, document.bounds.height - scroll.contentView.bounds.height)
                     guard maximumOffset > 0 else { throw MenuCheckError.expectedOverflow }
@@ -114,7 +99,7 @@ enum Diagnostics {
                     // did not dismiss the transient menu during the layout checks.
                     let forcedRecovery = window.isVisible
                     if forcedRecovery {
-                        toggleMenu?()
+                        menu.toggle()
                         guard await waitForStable({ !window.isVisible }) else { throw MenuCheckError.didNotClose }
                     }
                     // A transient popover can be dismissed by a foreground-app change during
@@ -124,20 +109,20 @@ enum Diagnostics {
                     if restoredVisibilityBeforeToggle {
                         print("Fixture dismissed before toggle check; restoring the shown baseline")
                         _ = try await prepareBackgroundMenu(in: directory)
-                        toggleMenu?()
-                        guard await waitForStable({ menuWindow?()?.isVisible == true
-                            && menuWindow?()?.isKeyWindow == true && NSApp.isActive }) else {
+                        menu.toggle()
+                        guard await waitForStable({ menu.window?.isVisible == true
+                            && menu.window?.isKeyWindow == true && NSApp.isActive }) else {
                             throw MenuCheckError.keyboardFocusUnavailable
                         }
                     }
-                    guard let closing = menuWindow?(), closing.isVisible else { throw MenuCheckError.didNotOpen }
+                    guard let closing = menu.window, closing.isVisible else { throw MenuCheckError.didNotOpen }
                     // Exercise the same controller used by the registered hotkey and status button.
-                    toggleMenu?()
+                    menu.toggle()
                     guard await waitForStable({ !closing.isVisible }) else { throw MenuCheckError.didNotClose }
                     let previousApplication = try await prepareBackgroundMenu(in: directory)
-                    toggleMenu?()
-                    guard await waitFor({ menuWindow?()?.isVisible == true }) else { throw MenuCheckError.didNotOpen }
-                    guard let reopened = menuWindow?(), reopened.isVisible else { throw MenuCheckError.didNotOpen }
+                    menu.toggle()
+                    guard await waitFor({ menu.window?.isVisible == true }) else { throw MenuCheckError.didNotOpen }
+                    guard let reopened = menu.window, reopened.isVisible else { throw MenuCheckError.didNotOpen }
                     // LaunchServices brings the fixed fixture to the foreground. Require a real
                     // key window before dispatching a synthetic event through its responder chain.
                     guard await waitForStable({ NSApp.isActive && reopened.isKeyWindow }) else {
@@ -168,7 +153,7 @@ enum Diagnostics {
                           let infoWindow = presenter.window else { throw MenuCheckError.didNotOpen }
                     // Repeat the live explanation regression under every native appearance.
                     guard let infoController = presenter.contentController,
-                          let infoScroll = infoWindow.contentView.flatMap({ scrollView(in: $0) }),
+                          let infoScroll = infoWindow.contentView.flatMap({ InteractionTestSupport.scrollView(in: $0) }),
                           let infoDocument = infoScroll.documentView else { throw MenuCheckError.didNotOpen }
                     infoWindow.contentView?.layoutSubtreeIfNeeded()
                     // Showing/resizing a popover schedules AppKit and SwiftUI focus
@@ -204,9 +189,7 @@ enum Diagnostics {
                                     "preservesController": true, "preservesDocument": true, "preservesFocus": true,
                                     "dataDrivenContent": true, "concurrentTaskRefresh": true,
                                     "updatedTotal": expectedAmount])
-                    if let escape = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
-                        timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: infoWindow.windowNumber, context: nil,
-                        characters: "\u{1b}", charactersIgnoringModifiers: "\u{1b}", isARepeat: false, keyCode: 53) {
+                    if let escape = InteractionTestSupport.key(53, characters: "\u{1b}", in: infoWindow) {
                         NSApp.postEvent(escape, atStart: false)
                     }
                     guard await waitForStable({ presenter.shownIdentifier == nil && reopened.isVisible
@@ -224,9 +207,7 @@ enum Diagnostics {
                     guard control != nil, focused else {
                         throw MenuCheckError.keyboardFocusUnavailable
                     }
-                    if let escape = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
-                        timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: reopened.windowNumber, context: nil,
-                        characters: "\u{1b}", charactersIgnoringModifiers: "\u{1b}", isARepeat: false, keyCode: 53) {
+                    if let escape = InteractionTestSupport.key(53, characters: "\u{1b}", in: reopened) {
                         reopened.sendEvent(escape)
                     }
                     guard await waitFor({ !reopened.isVisible }) else { throw MenuCheckError.escapeDidNotClose }
@@ -244,9 +225,9 @@ enum Diagnostics {
                     PreviewSupport.configure(MonitorStore.shared, scenario: .tasksOnly)
                     try await Task.sleep(for: .milliseconds(700))
                     let taskOnlyPreviousApplication = try await prepareBackgroundMenu(in: directory)
-                    toggleMenu?()
-                    guard await waitFor({ menuWindow?()?.isVisible == true }),
-                          let taskOnlyWindow = menuWindow?(), let taskOnlyView = taskOnlyWindow.contentView,
+                    menu.toggle()
+                    guard await waitFor({ menu.window?.isVisible == true }),
+                          let taskOnlyWindow = menu.window, let taskOnlyView = taskOnlyWindow.contentView,
                           menuControl(in: taskOnlyView) != nil,
                           !MonitorStore.shared.showsQuota, MonitorStore.shared.menu.icon.taskCount == "2" else {
                         throw MenuCheckError.invalidTaskState
@@ -258,9 +239,7 @@ enum Diagnostics {
                         throw MenuCheckError.keyboardFocusUnavailable
                     }
                     let taskOnlyAppWasActive = NSApp.isActive, taskOnlyWindowWasKey = taskOnlyWindow.isKeyWindow
-                    if let escape = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
-                        timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: taskOnlyWindow.windowNumber, context: nil,
-                        characters: "\u{1b}", charactersIgnoringModifiers: "\u{1b}", isARepeat: false, keyCode: 53) {
+                    if let escape = InteractionTestSupport.key(53, characters: "\u{1b}", in: taskOnlyWindow) {
                         taskOnlyWindow.sendEvent(escape)
                     }
                     guard await waitFor({ !taskOnlyWindow.isVisible }) else { throw MenuCheckError.escapeDidNotClose }
@@ -285,9 +264,9 @@ enum Diagnostics {
                         }
                     }
                     var costPreviousApplication = try await prepareBackgroundMenu(in: directory)
-                    toggleMenu?()
-                    guard await waitFor({ menuWindow?()?.isVisible == true }),
-                          let initialCostWindow = menuWindow?(), let initialCostView = initialCostWindow.contentView else {
+                    menu.toggle()
+                    guard await waitFor({ menu.window?.isVisible == true }),
+                          let initialCostWindow = menu.window, let initialCostView = initialCostWindow.contentView else {
                         throw MenuCheckError.timedOut
                     }
                     var costWindow = initialCostWindow, costView = initialCostView
@@ -308,12 +287,12 @@ enum Diagnostics {
                     // through the production controller before measuring it.
                     let reopenedAfterLayout = !costWindow.isVisible || !costWindow.isKeyWindow || !NSApp.isActive
                     if reopenedAfterLayout {
-                        if menuWindow?()?.isVisible == true { toggleMenu?() }
-                        guard await waitFor({ menuWindow?()?.isVisible != true }) else { throw MenuCheckError.didNotClose }
+                        if menu.window?.isVisible == true { menu.toggle() }
+                        guard await waitFor({ menu.window?.isVisible != true }) else { throw MenuCheckError.didNotClose }
                         costPreviousApplication = try await prepareBackgroundMenu(in: directory)
-                        toggleMenu?()
-                        guard await waitFor({ menuWindow?()?.isVisible == true }),
-                              let reopened = menuWindow?(), let content = reopened.contentView else {
+                        menu.toggle()
+                        guard await waitFor({ menu.window?.isVisible == true }),
+                              let reopened = menu.window, let content = reopened.contentView else {
                             throw MenuCheckError.didNotOpen
                         }
                         costWindow = reopened; costView = content
@@ -329,7 +308,7 @@ enum Diagnostics {
                         }
                     }
                     costView.layoutSubtreeIfNeeded()
-                    guard let costScroll = scrollView(in: costView), let costDocument = costScroll.documentView else {
+                    guard let costScroll = InteractionTestSupport.scrollView(in: costView), let costDocument = costScroll.documentView else {
                         throw MenuCheckError.timedOut
                     }
                     let costOverflow = max(0, costDocument.bounds.height - costScroll.contentView.bounds.height)
@@ -359,17 +338,17 @@ enum Diagnostics {
                                     "modelCount": modelEstimate.lines.count, "scrolls": costScrolls,
                                     "reopenedAfterLayout": reopenedAfterLayout,
                                     "appWasActive": NSApp.isActive, "windowWasKey": costWindow.isKeyWindow])
-                    print("API cost before close: visible=\(costWindow.isVisible), key=\(costWindow.isKeyWindow), active=\(NSApp.isActive), currentWindow=\(menuWindow?() === costWindow)")
-                    toggleMenu?()
+                    print("API cost before close: visible=\(costWindow.isVisible), key=\(costWindow.isKeyWindow), active=\(NSApp.isActive), currentWindow=\(menu.window === costWindow)")
+                    menu.toggle()
                     guard await waitFor({ !costWindow.isVisible
                         && NSWorkspace.shared.frontmostApplication?.processIdentifier == costPreviousApplication }) else {
-                        print("API cost after close: visible=\(costWindow.isVisible), key=\(costWindow.isKeyWindow), active=\(NSApp.isActive), frontIsHost=\(NSWorkspace.shared.frontmostApplication?.processIdentifier == costPreviousApplication), currentVisible=\(menuWindow?()?.isVisible == true)")
+                        print("API cost after close: visible=\(costWindow.isVisible), key=\(costWindow.isKeyWindow), active=\(NSApp.isActive), frontIsHost=\(NSWorkspace.shared.frontmostApplication?.processIdentifier == costPreviousApplication), currentVisible=\(menu.window?.isVisible == true)")
                         throw MenuCheckError.focusNotRestored
                     }
                     PreviewSupport.configure(MonitorStore.shared, scenario: .noSources)
-                    toggleMenu?()
+                    menu.toggle()
                     try await Task.sleep(for: .milliseconds(700))
-                    guard let emptyView = menuWindow?()?.contentView, MonitorStore.shared.noSourcesFound,
+                    guard let emptyView = menu.window?.contentView, MonitorStore.shared.noSourcesFound,
                           MonitorStore.shared.menu.icon.taskCount == "0", !MonitorStore.shared.hasSourceWarning else {
                         throw MenuCheckError.invalidTaskState
                     }
@@ -378,7 +357,7 @@ enum Diagnostics {
                     try JSONSerialization.data(withJSONObject: records, options: [.prettyPrinted, .sortedKeys])
                         .write(to: directory.appendingPathComponent("menu-check.json"))
                     print("Menu checks passed: top, middle, bottom, rapid scrolling, live shrink. Window \(window.windowNumber)")
-                    if CommandLine.arguments.contains("--exit-after-menu-checks"), PreviewSupport.menuScenario != nil {
+                    if exitAfterChecks {
                         NSApp.terminate(nil)
                     }
                     return
@@ -386,14 +365,9 @@ enum Diagnostics {
                 throw MenuCheckError.timedOut
             } catch {
                 print("Menu checks failed: \(error)")
-                if CommandLine.arguments.contains("--exit-after-menu-checks"), PreviewSupport.menuScenario != nil { exit(1) }
+                if exitAfterChecks { exit(1) }
             }
         }
-    }
-
-    private static func scrollView(in view: NSView) -> NSScrollView? {
-        if let scroll = view as? NSScrollView { return scroll }
-        return view.subviews.lazy.compactMap { scrollView(in: $0) }.first
     }
 
     private static func menuControl(in view: NSView, id: String? = nil) -> NSButton? {
@@ -470,22 +444,17 @@ enum Diagnostics {
     /// Capture our own real popover, avoiding a fixed preview window that
     /// can hide intrinsic-size regressions. This bitmap checks layout, not live glass;
     /// use the printed window number with macOS screencapture for compositor output.
-    static func captureNextMenu(to destination: URL) {
+    static func captureNextMenu(_ menu: MenuBarController, to destination: URL) {
         Task { @MainActor in
             for _ in 0..<150 {
                 try? await Task.sleep(for: .milliseconds(200))
-                guard let window = menuWindow?(), window.isVisible,
+                guard let window = menu.window, window.isVisible,
                       let view = window.contentView else { continue }
                 try? await Task.sleep(for: .milliseconds(600))
                 view.layoutSubtreeIfNeeded()
                 let description = "Menu window: \(window.windowNumber), size: \(window.frame.size), screen: \(window.screen.map { String(describing: $0.visibleFrame) } ?? "unknown")\n"
                 FileHandle.standardOutput.write(Data(description.utf8))
-                if let bitmap = view.bitmapImageRepForCachingDisplay(in: view.bounds) {
-                    view.cacheDisplay(in: view.bounds, to: bitmap)
-                    if let data = bitmap.representation(using: .png, properties: [:]) {
-                        try? data.write(to: destination)
-                    }
-                }
+                try? PreviewSupport.saveBitmap(view, to: destination)
                 return
             }
             print("Menu capture timed out. Open the Veyra menu within 30 seconds.")
@@ -493,7 +462,7 @@ enum Diagnostics {
     }
 
     /// Opt-in, local integration check. Omits credentials, email, titles and transcript content.
-    static func run() {
+    static func run(network: Bool) {
         MonitorStore.shared.isPreview = true
         Task {
             let location = MonitorStore.shared.location
@@ -505,7 +474,7 @@ enum Diagnostics {
                 let secondStart = clock.now
                 let incremental = try await reader.fetch(home: location.home)
                 let secondDuration = secondStart.duration(to: clock.now)
-                let quota = CommandLine.arguments.contains("--network")
+                let quota = network
                     ? await client.fetch(location: location) : QuotaRefresh()
                 let result: [String: JSONValue] = [
                     "quotaError": quota.error.map { .string($0.message) } ?? .null,

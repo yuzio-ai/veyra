@@ -44,29 +44,12 @@ enum PreviewSupport {
     static let referenceDate = Date(timeIntervalSince1970: 1_788_410_400)
     private static var retainedWindow: NSWindow?
 
-    static var menuScenario: Scenario? {
-        let arguments = CommandLine.arguments
-        guard let index = arguments.firstIndex(of: "--preview-menu"), arguments.indices.contains(index + 1) else { return nil }
-        return Scenario(rawValue: arguments[index + 1])
-    }
-
-    static var menuAppearance: NSAppearance.Name? {
-        let arguments = CommandLine.arguments
-        guard menuScenario != nil, let index = arguments.firstIndex(of: "--preview-appearance"),
-              arguments.indices.contains(index + 1) else { return nil }
-        guard let appearance = AppArguments.PreviewAppearance(rawValue: arguments[index + 1]) else { return nil }
-        return switch appearance {
-        case .light: .aqua
-        case .dark: .darkAqua
-        case .lightIncreased: .accessibilityHighContrastAqua
-        case .darkIncreased: .accessibilityHighContrastDarkAqua
-        }
-    }
-    static var menuIncreasedContrast: Bool {
-        menuAppearance == .accessibilityHighContrastAqua || menuAppearance == .accessibilityHighContrastDarkAqua
-    }
-    static var menuReduceTransparency: Bool {
-        menuScenario != nil && CommandLine.arguments.contains("--preview-reduce-transparency")
+    static func menuConfiguration(for scenario: Scenario, options: AppArguments) -> MenuBarController.Configuration {
+        return .init(appearance: options.appearance?.name, expandedIDs: expandedTaskIDs(for: scenario),
+                     showUnknown: scenario == .unknown, referenceDate: referenceDate,
+                     reduceTransparency: options.reduceTransparency,
+                     increasedContrast: options.appearance == .lightIncreased || options.appearance == .darkIncreased,
+                     trace: options.exercise == nil ? nil : Diagnostics.traceMenuFocus)
     }
 
     static func expandedTaskIDs(for scenario: Scenario?) -> Set<String> {
@@ -340,18 +323,18 @@ enum PreviewSupport {
             .environment(\.monitorReferenceDate, referenceDate)
     }
 
-    static func render(to directory: URL) {
+    static func render(to directory: URL, options: AppArguments) {
         Task { @MainActor in
             do {
                 try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
-                if CommandLine.arguments.contains("--exercise-settings-only") {
+                if options.exerciseSettingsOnly {
                     try await SettingsInteractionChecks.run(to: directory)
                     NSApp.terminate(nil)
                     return
                 }
                 let store = MonitorStore()
                 var results: [[String: Any]] = []
-                let scenarios: [Scenario] = CommandLine.arguments.contains("--preview-settings-only") ? []
+                let scenarios: [Scenario] = options.settingsOnly ? []
                     : Scenario.allCases
                 if !scenarios.isEmpty { try renderStatusItems(to: directory) }
                 if !scenarios.isEmpty {
@@ -360,12 +343,8 @@ enum PreviewSupport {
                 }
                 for scenario in scenarios {
                     configure(store, scenario: scenario)
-                    let appearances: [(String, NSAppearance.Name)] = [
-                        ("light", .aqua), ("dark", .darkAqua),
-                        ("light-increased", .accessibilityHighContrastAqua),
-                        ("dark-increased", .accessibilityHighContrastDarkAqua)
-                    ]
-                    for (name, appearance) in appearances {
+                    for style in AppArguments.PreviewAppearance.allCases {
+                        let (name, appearance) = (style.rawValue, style.name)
                         var measured: PanelSizing?
                         let hosting = NSHostingView(rootView: panel(store: store, scenario: scenario,
                             increasedContrast: name.hasSuffix("increased")) { measured = $0 })
@@ -408,9 +387,8 @@ enum PreviewSupport {
                         + SettingsScenario.allCases.filter { $0 != .automatic }.map { ($0, UpdateStore.PreviewState.idle) }
                 for (settingsScenario, updateState) in settingsCases {
                     let settingsStore = settingsStore(settingsScenario)
-                    for (name, appearance) in [("light", NSAppearance.Name.aqua), ("dark", .darkAqua),
-                                               ("light-increased", .accessibilityHighContrastAqua),
-                                               ("dark-increased", .accessibilityHighContrastDarkAqua)] {
+                    for style in AppArguments.PreviewAppearance.allCases {
+                        let (name, appearance) = (style.rawValue, style.name)
                         let hosting = NSHostingView(rootView: MonitorSettings(store: settingsStore, updates: .preview(updateState))
                             .frame(width: SettingsLayout.width, height: 720)
                             .environment(\.monitorReferenceDate, referenceDate)
@@ -446,7 +424,7 @@ enum PreviewSupport {
                         retainedWindow = nil
                     }
                 }
-                if CommandLine.arguments.contains("--exercise-settings") {
+                if options.exerciseSettings {
                     try await SettingsInteractionChecks.run(to: directory)
                 }
                 try JSONSerialization.data(withJSONObject: results, options: [.prettyPrinted, .sortedKeys])
@@ -531,4 +509,15 @@ enum PreviewSupport {
     }
 
     private enum PreviewError: Error { case invalidLayout(String) }
+}
+
+private extension AppArguments.PreviewAppearance {
+    var name: NSAppearance.Name {
+        switch self {
+        case .light: .aqua
+        case .dark: .darkAqua
+        case .lightIncreased: .accessibilityHighContrastAqua
+        case .darkIncreased: .accessibilityHighContrastDarkAqua
+        }
+    }
 }

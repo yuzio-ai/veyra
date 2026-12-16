@@ -5,6 +5,18 @@ import Observation
 /// Owns one status item and one native popover for both mouse and keyboard actions.
 @MainActor
 final class MenuBarController: NSObject, NSPopoverDelegate {
+    struct Configuration {
+        var appearance: NSAppearance.Name?
+        var expandedIDs: Set<String> = []
+        var showUnknown = false
+        var referenceDate: Date?
+        var reduceTransparency = false
+        var increasedContrast = false
+        var trace: (@MainActor (String, NSWindow?) -> Void)?
+    }
+
+    var window: NSWindow? { popover.contentViewController?.view.window }
+    private let configuration: Configuration
     private let statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.variableLength)
     private let popover = NSPopover()
     private let infoPresenter = TaskInfoPresenter()
@@ -14,20 +26,21 @@ final class MenuBarController: NSObject, NSPopoverDelegate {
     private var renderedIcon: MenuBarPresentation.Icon?
     private let appearanceObserver = StatusItemAppearanceObserver(frame: .zero)
 
-    init(store: MonitorStore, updates: UpdateStore, openSettings: @escaping () -> Void) {
+    init(store: MonitorStore, updates: UpdateStore, configuration: Configuration, openSettings: @escaping () -> Void) {
         self.store = store
+        self.configuration = configuration
         super.init()
         popover.behavior = .transient
         popover.animates = false
         popover.delegate = self
         // NSPopover defaults to VibrantLight instead of inheriting NSApp's
         // appearance. Explicit fixtures must apply their appearance here.
-        if let appearance = PreviewSupport.menuAppearance {
+        if let appearance = configuration.appearance {
             popover.appearance = NSAppearance(named: appearance)
         }
         let panel = MonitorPanel(store: store, updates: updates,
-            initiallyExpandedTaskIDs: PreviewSupport.expandedTaskIDs(for: PreviewSupport.menuScenario),
-            initiallyShowUnknown: PreviewSupport.menuScenario == .unknown,
+            initiallyExpandedTaskIDs: configuration.expandedIDs,
+            initiallyShowUnknown: configuration.showUnknown,
             onSizingChange: { [weak self] sizing in
                 guard let self else { return }
                 let size = NSSize(width: PanelSizing.width, height: max(1, sizing.panelHeight))
@@ -36,16 +49,14 @@ final class MenuBarController: NSObject, NSPopoverDelegate {
                 self?.hide(restoringFocus: false)
                 openSettings()
             }, infoPresenter: infoPresenter)
-            .environment(\.monitorReferenceDate, PreviewSupport.menuScenario == nil ? nil : PreviewSupport.referenceDate)
-            .environment(\.monitorOpaquePreview, PreviewSupport.menuReduceTransparency)
-            .environment(\.monitorPreviewContrast, PreviewSupport.menuIncreasedContrast ? .increased : nil)
+            .environment(\.monitorReferenceDate, configuration.referenceDate)
+            .environment(\.monitorOpaquePreview, configuration.reduceTransparency)
+            .environment(\.monitorPreviewContrast, configuration.increasedContrast ? .increased : nil)
             .onExitCommand { [weak self] in self?.hide() }
         let hosting = MonitorPopoverHostingController(rootView: panel)
         hosting.onDismiss = { [weak self] in self?.hide() }
         hosting.sizingOptions = [.preferredContentSize]
         popover.contentViewController = hosting
-        Diagnostics.menuWindow = { [weak self] in self?.popover.contentViewController?.view.window }
-        Diagnostics.toggleMenu = { [weak self] in self?.toggle() }
         popover.contentSize = NSSize(width: PanelSizing.width, height: 1)
         if let button = statusItem.button {
             button.imagePosition = .imageOnly
@@ -69,12 +80,12 @@ final class MenuBarController: NSObject, NSPopoverDelegate {
 
     func show() {
         guard !stopped, !popover.isShown, let button = statusItem.button else { return }
-        Diagnostics.traceMenuFocus("show requested")
+        configuration.trace?("show requested", self.window)
         let frontmost = NSWorkspace.shared.frontmostApplication
         previousApplication = frontmost?.processIdentifier == ProcessInfo.processInfo.processIdentifier ? nil : frontmost
         popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
         if let window = popover.contentViewController?.view.window {
-            if let appearance = PreviewSupport.menuAppearance {
+            if let appearance = configuration.appearance {
                 window.appearance = NSAppearance(named: appearance)
             }
             // Keep this popover in the current Space before activating. An
@@ -84,9 +95,9 @@ final class MenuBarController: NSObject, NSPopoverDelegate {
             }
             window.collectionBehavior.insert(.fullScreenAuxiliary)
             window.makeKey()
-            Diagnostics.traceMenuFocus("made key before activation")
+            configuration.trace?("made key before activation", self.window)
             NSApp.activate()
-            Diagnostics.traceMenuFocus("requested activation")
+            configuration.trace?("requested activation", self.window)
         }
         button.highlight(true)
         redrawIcon()
@@ -94,7 +105,7 @@ final class MenuBarController: NSObject, NSPopoverDelegate {
 
     func hide(restoringFocus: Bool = true) {
         guard popover.isShown else { return }
-        Diagnostics.traceMenuFocus("hide requested")
+        configuration.trace?("hide requested", self.window)
         let infoHadFocus = infoPresenter.window?.isKeyWindow == true
         infoPresenter.dismiss(restoringFocus: false)
         let previous = previousApplication
@@ -109,7 +120,7 @@ final class MenuBarController: NSObject, NSPopoverDelegate {
     }
 
     func popoverDidClose(_ notification: Notification) {
-        Diagnostics.traceMenuFocus("popover closed")
+        configuration.trace?("popover closed", self.window)
         infoPresenter.dismiss(restoringFocus: false)
         statusItem.button?.highlight(false)
         redrawIcon()

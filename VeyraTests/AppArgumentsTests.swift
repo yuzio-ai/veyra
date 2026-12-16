@@ -1,12 +1,29 @@
 import XCTest
 
 final class AppArgumentsTests: XCTestCase {
+    func testParsedModePreservesLaunchAndIsolationOptions() throws {
+        let options = try XCTUnwrap(AppArguments(["--preview-menu", "multiple", "--show-menu",
+            "--exercise-menu-to", "/tmp/check", "--preview-appearance", "dark-increased",
+            "--preview-reduce-transparency", "--exit-after-menu-checks", "-AppleLocale", "en_US"]))
+        XCTAssertEqual(options.mode, .menu(.multiple))
+        XCTAssertEqual(options.exercise?.path, "/tmp/check")
+        XCTAssertEqual(options.appearance, .darkIncreased)
+        XCTAssertTrue(options.reduceTransparency && options.showMenu && options.exitAfterChecks)
+        XCTAssertFalse(options.allowsShortcut)
+        XCTAssertTrue(try XCTUnwrap(AppArguments(["--show-menu"])).allowsShortcut)
+        XCTAssertFalse(try XCTUnwrap(AppArguments(["--show-panel"])).allowsShortcut)
+        XCTAssertFalse(try XCTUnwrap(AppArguments(["--capture-menu-to", "/tmp/snapshot"])).allowsShortcut)
+        let diagnostic = try XCTUnwrap(AppArguments(["--diagnose", "--network"]))
+        XCTAssertEqual(diagnostic.mode, .diagnose)
+        XCTAssertTrue(diagnostic.network)
+    }
+
     func testNormalLaunchAndFoundationOptionsRemainAvailable() {
-        XCTAssertTrue(AppArguments.accepts([]))
-        XCTAssertTrue(AppArguments.accepts(["-psn_0_12345"]))
-        XCTAssertTrue(AppArguments.accepts(["--diagnose", "--network", "-codexHome", "/tmp/fixture",
+        XCTAssertNotNil(AppArguments([]))
+        XCTAssertNotNil(AppArguments(["-psn_0_12345"]))
+        XCTAssertNotNil(AppArguments(["--diagnose", "--network", "-codexHome", "/tmp/fixture",
                                          "-AppleLanguages", "(en)", "-AppleLocale", "en_US"]))
-        XCTAssertTrue(AppArguments.accepts(["--preview-menu", "multiple", "--show-menu",
+        XCTAssertNotNil(AppArguments(["--preview-menu", "multiple", "--show-menu",
                                          "--exercise-menu-to", "/tmp/fixture", "--preview-lease", "fixture-token"]))
     }
 
@@ -15,7 +32,7 @@ final class AppArgumentsTests: XCTestCase {
                           ["--preview-lease", "--diagnose"], ["--preview-menu", ""],
                           ["-codexHome"], ["unexpected-value"],
                           ["--energy-benchmark", "--diagnose"], ["--energy-benchmark", "--show-panel"]] {
-            XCTAssertFalse(AppArguments.accepts(arguments))
+            XCTAssertNil(AppArguments(arguments))
         }
     }
     func testRemovedUnknownAndDuplicatePreviewValuesAreRejected() {
@@ -26,7 +43,7 @@ final class AppArgumentsTests: XCTestCase {
             ["--preview-menu", "single", "--preview-appearance", "purple"],
             ["--preview-menu", "single", "--preview-menu", "multiple"]
         ] {
-            XCTAssertFalse(AppArguments.accepts(arguments), String(describing: arguments))
+            XCTAssertNil(AppArguments(arguments), String(describing: arguments))
         }
     }
 
@@ -39,7 +56,7 @@ final class AppArgumentsTests: XCTestCase {
             ["--diagnose", "--preview-menu", "single"],
             ["--render-previews", "/tmp/fixture", "--preview-menu", "single"]
         ] {
-            XCTAssertFalse(AppArguments.accepts(arguments), String(describing: arguments))
+            XCTAssertNil(AppArguments(arguments), String(describing: arguments))
         }
     }
 
@@ -52,7 +69,7 @@ final class AppArgumentsTests: XCTestCase {
             ["--preview-focus-host", "/tmp/fixture", "--preview-lease", UUID().uuidString],
             ["--show-panel"], ["--capture-menu-to", "/tmp/fixture/menu.png"]
         ] {
-            XCTAssertTrue(AppArguments.accepts(arguments), String(describing: arguments))
+            XCTAssertNotNil(AppArguments(arguments), String(describing: arguments))
         }
     }
 

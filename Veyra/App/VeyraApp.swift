@@ -5,24 +5,23 @@ import SwiftUI
 @MainActor
 enum VeyraApp {
     static func main() {
-        guard AppArguments.accepts(Array(CommandLine.arguments.dropFirst())) else {
+        guard let options = AppArguments(Array(CommandLine.arguments.dropFirst())) else {
             FileHandle.standardError.write(Data("Veyra: unsupported or incomplete command-line arguments.\n".utf8))
             exit(64)
         }
-        do { try Diagnostics.validatePreviewLease() }
+        do { try Diagnostics.validatePreviewLease(options) }
         catch {
             FileHandle.standardError.write(Data("GUI preview fixture lease is unavailable.\n".utf8))
             exit(1)
         }
         let application = NSApplication.shared
-        if let index = CommandLine.arguments.firstIndex(of: "--preview-focus-host") {
-            guard CommandLine.arguments.contains("--preview-lease"), CommandLine.arguments.indices.contains(index + 1) else { exit(1) }
-            let host = KeyboardFocusFixtureHost(directory: URL(fileURLWithPath: CommandLine.arguments[index + 1]))
+        if case .focusHost(let directory, let lease) = options.mode {
+            let host = KeyboardFocusFixtureHost(directory: directory, lease: lease)
             application.delegate = host
             withExtendedLifetime(host) { application.run() }
             return
         }
-        let delegate = MonitorAppDelegate()
+        let delegate = MonitorAppDelegate(options: options)
         application.delegate = delegate
         withExtendedLifetime(delegate) { application.run() }
     }
@@ -34,39 +33,37 @@ final class MonitorAppDelegate: NSObject, NSApplicationDelegate {
     private var settingsWindow: NSWindow?
     private var menuBar: MenuBarController?
     private lazy var shortcuts = ShortcutStore(registrar: CarbonHotKeyRegistrar(), defaults: allowsGlobalShortcut ? .standard : nil)
-    private var allowsGlobalShortcut: Bool {
-        let isolatedModes = ["--diagnose", "--render-previews", "--preview-menu", "--show-panel",
-                             "--capture-menu-to", "--exercise-menu-to"]
-        return !CommandLine.arguments.contains(where: { isolatedModes.contains($0) })
-            && ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil
+    private let options: AppArguments
+    private let allowsGlobalShortcut: Bool
+    private let updates: UpdateStore
+
+    init(options: AppArguments) {
+        self.options = options
+        allowsGlobalShortcut = options.allowsShortcut && ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil
+        switch options.mode {
+        case .normal: updates = UpdateStore(defaults: .standard, networkEnabled: true)
+        case .menu(let scenario): updates = UpdateStore.preview(scenario == .updateAvailable ? .available : .idle)
+        default: updates = UpdateStore()
+        }
     }
-    let updates: UpdateStore = {
-        let arguments = CommandLine.arguments
-        if let scenario = PreviewSupport.menuScenario {
-            return UpdateStore.preview(scenario == .updateAvailable ? .available : .idle)
-        }
-        if arguments.contains("--diagnose") || arguments.contains("--render-previews") || arguments.contains("--preview-menu") {
-            return UpdateStore()
-        }
-        return UpdateStore(defaults: .standard, networkEnabled: true)
-    }()
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
-        let arguments = CommandLine.arguments
-        if arguments.contains("--diagnose") {
-            Diagnostics.run()
+        var configuration = MenuBarController.Configuration()
+        switch options.mode {
+        case .diagnose:
+            Diagnostics.run(network: options.network)
             return
-        }
-        if let index = arguments.firstIndex(of: "--render-previews"), arguments.indices.contains(index + 1) {
+        case .render(let directory):
             MonitorStore.shared.isPreview = true
-            PreviewSupport.render(to: URL(fileURLWithPath: arguments[index + 1]))
+            PreviewSupport.render(to: directory, options: options)
             return
-        }
-        if let scenario = PreviewSupport.menuScenario {
-            if let appearance = PreviewSupport.menuAppearance { NSApp.appearance = NSAppearance(named: appearance) }
+        case .focusHost: return // Runs with its own delegate.
+        case .menu(let scenario):
+            configuration = PreviewSupport.menuConfiguration(for: scenario, options: options)
+            if let appearance = configuration.appearance { NSApp.appearance = NSAppearance(named: appearance) }
             PreviewSupport.configure(MonitorStore.shared, scenario: scenario)
-        } else {
+        case .normal:
             MonitorStore.shared.start()
             Task { await updates.checkAutomatically() }
             let center = NSWorkspace.shared.notificationCenter
@@ -74,27 +71,25 @@ final class MonitorAppDelegate: NSObject, NSApplicationDelegate {
             center.addObserver(self, selector: #selector(didWake), name: NSWorkspace.didWakeNotification, object: nil)
         }
         configureMainMenu()
-        menuBar = MenuBarController(store: MonitorStore.shared, updates: updates, openSettings: { [weak self] in
+        let controller = MenuBarController(store: MonitorStore.shared, updates: updates, configuration: configuration, openSettings: { [weak self] in
             self?.showSettings()
         })
+        menuBar = controller
         shortcuts.onTrigger = { [weak self] in self?.menuBar?.toggle() }
         if allowsGlobalShortcut { shortcuts.start() }
-        if arguments.contains("--show-menu") {
+        if options.showMenu {
             // Finish AppKit launch and attach the status button before the opt-in smoke test opens it.
             Task { @MainActor [weak self] in
                 try? await Task.sleep(for: .milliseconds(250))
                 self?.menuBar?.show()
             }
         }
-        if let index = arguments.firstIndex(of: "--capture-menu-to"), arguments.indices.contains(index + 1) {
-            Diagnostics.captureNextMenu(to: URL(fileURLWithPath: arguments[index + 1]))
-        }
-        if PreviewSupport.menuScenario != nil,
-           let index = arguments.firstIndex(of: "--exercise-menu-to"), arguments.indices.contains(index + 1) {
-            Diagnostics.exerciseNextMenu(to: URL(fileURLWithPath: arguments[index + 1]))
+        if let url = options.capture { Diagnostics.captureNextMenu(controller, to: url) }
+        if let url = options.exercise {
+            Diagnostics.exerciseNextMenu(controller, to: url, configuration: configuration, exitAfterChecks: options.exitAfterChecks)
         }
         // Developer smoke-test entry point; shows the exact menu content using live data.
-        if arguments.contains("--show-panel") {
+        if options.showPanel {
             let view = NSHostingView(rootView: MonitorPanel(store: MonitorStore.shared, updates: updates, openSettings: { [weak self] in self?.showSettings() }))
             let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: PanelSizing.width, height: 1),
                                   styleMask: [.titled, .closable], backing: .buffered, defer: false)

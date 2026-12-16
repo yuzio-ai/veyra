@@ -28,11 +28,11 @@ enum SettingsInteractionChecks {
         let updates = UpdateStore.preview(.checking)
         try checkWindowRestoration()
         let bundledVersion = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String
-        try require(bundledVersion != nil && updates.currentVersion == bundledVersion, "preview uses built app version")
+        try requireInteraction(bundledVersion != nil && updates.currentVersion == bundledVersion, "preview uses built app version")
         let available = UpdateStore.preview(.available).availableRelease
         guard let current = AppVersion(updates.currentVersion), let available,
               let next = AppVersion(available.version), next > current else {
-            throw CheckError.failed("preview update is newer than built app")
+            throw InteractionCheckError.failed("preview update is newer than built app")
         }
         let hosting = NSHostingView(rootView: MonitorSettings(store: store, updates: updates, shortcuts: shortcuts)
             .background(Color(nsColor: .windowBackgroundColor)))
@@ -48,19 +48,19 @@ enum SettingsInteractionChecks {
         hosting.layoutSubtreeIfNeeded()
         let layoutMinimum = window.contentMinSize
         let layoutFrameMinimum = window.minSize
-        try require(layoutMinimum == constructionMinimum,
+        try requireInteraction(layoutMinimum == constructionMinimum,
                     "minimum survives first hosting layout")
-        try require(layoutFrameMinimum == window.frameRect(forContentRect: NSRect(origin: .zero, size: constructionMinimum)).size,
+        try requireInteraction(layoutFrameMinimum == window.frameRect(forContentRect: NSRect(origin: .zero, size: constructionMinimum)).size,
                     "frame minimum includes native window chrome")
         window.setContentSize(NSSize(width: SettingsLayout.width, height: 720))
-        try require(window.toolbar == nil, "single-page settings have no tabs")
+        try requireInteraction(window.toolbar == nil, "single-page settings have no tabs")
         window.setContentSize(NSSize(width: SettingsLayout.width, height: 440))
         try await pause()
         hosting.layoutSubtreeIfNeeded()
-        guard let scroll = scrollView(in: hosting), let document = scroll.documentView else {
-            throw CheckError.failed("settings scroll view exists")
+        guard let scroll = InteractionTestSupport.scrollView(in: hosting), let document = scroll.documentView else {
+            throw InteractionCheckError.failed("settings scroll view exists")
         }
-        try require(document.bounds.height > scroll.contentView.bounds.height, "short settings window scrolls")
+        try requireInteraction(document.bounds.height > scroll.contentView.bounds.height, "short settings window scrolls")
         scroll.contentView.scroll(to: NSPoint(x: 0, y: document.bounds.height - scroll.contentView.bounds.height))
         scroll.reflectScrolledClipView(scroll.contentView)
         try await pause()
@@ -72,13 +72,13 @@ enum SettingsInteractionChecks {
         let pathFields = fields(in: hosting)
         guard let homeField = pathFields.first(where: { $0.accessibilityIdentifier() == "settings.path.home" }),
               let executableField = pathFields.first(where: { $0.accessibilityIdentifier() == "settings.path.executable" }) else {
-            throw CheckError.failed("Codex path fields are available")
+            throw InteractionCheckError.failed("Codex path fields are available")
         }
-        try require(pathFields.count == 2, "only Codex paths are editable")
-        try require(homeField.accessibilityLabel() == L10n.text("Data directory"), "directory accessibility label")
-        try require(executableField.accessibilityLabel() == L10n.text("Executable"), "executable accessibility label")
-        try require(abs(homeField.frame.width - executableField.frame.width) < 1, "matching path widths")
-        try require(homeField.lineBreakMode == .byTruncatingMiddle, "native middle truncation")
+        try requireInteraction(pathFields.count == 2, "only Codex paths are editable")
+        try requireInteraction(homeField.accessibilityLabel() == L10n.text("Data directory"), "directory accessibility label")
+        try requireInteraction(executableField.accessibilityLabel() == L10n.text("Executable"), "executable accessibility label")
+        try requireInteraction(abs(homeField.frame.width - executableField.frame.width) < 1, "matching path widths")
+        try requireInteraction(homeField.lineBreakMode == .byTruncatingMiddle, "native middle truncation")
 
         let defaultFieldWidth = homeField.frame.width
         let originalRecorder = recorder(in: hosting)
@@ -86,27 +86,27 @@ enum SettingsInteractionChecks {
         window.setContentSize(NSSize(width: 900, height: 720))
         try await pause()
         hosting.layoutSubtreeIfNeeded()
-        try require(homeField.frame.width > defaultFieldWidth + 80, "wide window expands path fields")
+        try requireInteraction(homeField.frame.width > defaultFieldWidth + 80, "wide window expands path fields")
         let cappedWidth = homeField.frame.width
         window.setContentSize(NSSize(width: 1100, height: 720))
         try await pause()
         hosting.layoutSubtreeIfNeeded()
-        try require(abs(homeField.frame.width - cappedWidth) < 1, "form width remains capped")
-        try require(homeField.currentEditor() === editorBeforeResize, "resizing preserves native field editor")
+        try requireInteraction(abs(homeField.frame.width - cappedWidth) < 1, "form width remains capped")
+        try requireInteraction(homeField.currentEditor() === editorBeforeResize, "resizing preserves native field editor")
         window.contentMinSize = NSSize(width: 320, height: 300)
         window.setContentSize(NSSize(width: 400, height: 400))
         try await pause()
         hosting.layoutSubtreeIfNeeded()
-        try require(recorder(in: hosting) === originalRecorder, "compact layout preserves recorder identity")
-        try require(homeField.currentEditor() === editorBeforeResize, "compact layout preserves editing")
-        try require(document.bounds.width <= scroll.contentView.bounds.width + 1, "compact form has no horizontal overflow")
-        try require(homeField.frame.width > 0 && executableField.frame.width > 0, "compact paths remain editable")
+        try requireInteraction(recorder(in: hosting) === originalRecorder, "compact layout preserves recorder identity")
+        try requireInteraction(homeField.currentEditor() === editorBeforeResize, "compact layout preserves editing")
+        try requireInteraction(document.bounds.width <= scroll.contentView.bounds.width + 1, "compact form has no horizontal overflow")
+        try requireInteraction(homeField.frame.width > 0 && executableField.frame.width > 0, "compact paths remain editable")
         try PreviewSupport.saveBitmap(hosting, to: directory.appendingPathComponent("settings-native-compact.png"))
         window.makeFirstResponder(nil)
         scroll.contentView.scroll(to: NSPoint(x: 0, y: document.bounds.height - scroll.contentView.bounds.height))
         scroll.reflectScrolledClipView(scroll.contentView)
         try await pause()
-        try require(abs(scroll.contentView.bounds.maxY - document.bounds.maxY) < 1,
+        try requireInteraction(abs(scroll.contentView.bounds.maxY - document.bounds.maxY) < 1,
                     "compact viewport reaches document bottom")
         try PreviewSupport.saveBitmap(hosting, to: directory.appendingPathComponent("settings-native-compact-bottom.png"))
         scroll.contentView.scroll(to: .zero)
@@ -116,19 +116,19 @@ enum SettingsInteractionChecks {
         window.setContentSize(NSSize(width: SettingsLayout.width, height: 720))
         try await pause()
 
-        guard let recorder = recorder(in: hosting) else { throw CheckError.failed("shortcut recorder exists") }
+        guard let recorder = recorder(in: hosting) else { throw InteractionCheckError.failed("shortcut recorder exists") }
         recorder.performClick(nil)
         try await wait { shortcuts.isRecording }
-        try require(!shortcuts.isRegistered, "recording suspends registration")
+        try requireInteraction(!shortcuts.isRegistered, "recording suspends registration")
         sendKey(9, flags: [], in: window)
         try await pause()
-        try require(shortcuts.isRecording && shortcuts.errorMessage != nil, "bare key rejected")
+        try requireInteraction(shortcuts.isRecording && shortcuts.errorMessage != nil, "bare key rejected")
         sendKey(53, flags: [], in: window)
         try await wait { !shortcuts.isRecording && shortcuts.isRegistered }
         recorder.performClick(nil)
         sendKey(40, flags: [.command, .shift, .capsLock], in: window)
         try await wait { shortcuts.preferences.shortcut.keyCode == 40 }
-        try require(shortcuts.preferences.shortcut.modifiers == [.command, .shift], "Caps Lock ignored")
+        try requireInteraction(shortcuts.preferences.shortcut.modifiers == [.command, .shift], "Caps Lock ignored")
         recorder.performClick(nil)
         window.makeFirstResponder(homeField)
         try await wait { !shortcuts.isRecording && shortcuts.isRegistered }
@@ -140,15 +140,15 @@ enum SettingsInteractionChecks {
         // Focusing, selecting and submitting an unchanged detected path must not create an override.
         let homeEditor = try focus(homeField, in: window)
         homeEditor.selectAll(nil)
-        try require(homeEditor.selectedRange().length == home.path.utf16.count, "select full detected path")
+        try requireInteraction(homeEditor.selectedRange().length == home.path.utf16.count, "select full detected path")
         let pasteboard = NSPasteboard.withUniqueName()
         defer { pasteboard.releaseGlobally() }
-        try require(homeEditor.writeSelection(to: pasteboard, types: homeEditor.writablePasteboardTypes), "copy full path")
-        try require(pasteboard.string(forType: .string) == home.path, "clipboard contains full path")
-        try require(homeEditor.readSelection(from: pasteboard), "paste full path")
+        try requireInteraction(homeEditor.writeSelection(to: pasteboard, types: homeEditor.writablePasteboardTypes), "copy full path")
+        try requireInteraction(pasteboard.string(forType: .string) == home.path, "clipboard contains full path")
+        try requireInteraction(homeEditor.readSelection(from: pasteboard), "paste full path")
         homeEditor.doCommand(by: #selector(NSResponder.insertNewline(_:)))
         try await pause()
-        try require(!store.hasManualPaths, "focus and Return preserve automatic mode")
+        try requireInteraction(!store.hasManualPaths, "focus and Return preserve automatic mode")
 
         // Return validates and persists; replacing text uses the actual native field editor.
         let chosen = home.appendingPathComponent("chosen directory")
@@ -156,7 +156,7 @@ enum SettingsInteractionChecks {
         replace(homeEditor, with: chosen.path)
         homeEditor.doCommand(by: #selector(NSResponder.insertNewline(_:)))
         try await wait { defaults.string(forKey: "codexHome") == chosen.path }
-        try require(homeField.toolTip == chosen.path, "complete path tooltip")
+        try requireInteraction(homeField.toolTip == chosen.path, "complete path tooltip")
 
         let selectedExecutable = home.appendingPathComponent("selected-codex")
         try files.createSymbolicLink(at: selectedExecutable, withDestinationURL: executable)
@@ -171,11 +171,11 @@ enum SettingsInteractionChecks {
         try await pause()
         hosting.layoutSubtreeIfNeeded()
         window.setContentSize(NSSize(width: SettingsLayout.width, height: 720))
-        try require(homeField.stringValue == "invalid/relative-path", "invalid draft remains editable")
-        try require(defaults.string(forKey: "codexHome") == chosen.path, "invalid draft is not persisted")
+        try requireInteraction(homeField.stringValue == "invalid/relative-path", "invalid draft remains editable")
+        try requireInteraction(defaults.string(forKey: "codexHome") == chosen.path, "invalid draft is not persisted")
         try await pause()
         hosting.layoutSubtreeIfNeeded()
-        try require(window.contentMinSize == constructionMinimum, "minimum survives validation layout")
+        try requireInteraction(window.contentMinSize == constructionMinimum, "minimum survives validation layout")
         try PreviewSupport.saveBitmap(hosting, to: directory.appendingPathComponent("settings-native-invalid.png"))
 
         // Closing a retained Settings view drops its invalid draft on reopening.
@@ -185,22 +185,22 @@ enum SettingsInteractionChecks {
         try await wait { homeField.stringValue == chosen.path }
         try await pause()
         hosting.layoutSubtreeIfNeeded()
-        try require(window.contentMinSize == constructionMinimum, "minimum survives window reopen")
+        try requireInteraction(window.contentMinSize == constructionMinimum, "minimum survives window reopen")
 
         // Native Tab leaves the field; the full system key-view loop decides the next control.
         let editor = try focus(homeField, in: window)
         editor.doCommand(by: #selector(NSResponder.insertTab(_:)))
         try await pause()
-        try require(homeField.currentEditor() == nil, "native Tab advances focus")
+        try requireInteraction(homeField.currentEditor() == nil, "native Tab advances focus")
         if let nextEditor = window.firstResponder as? NSTextView {
             nextEditor.doCommand(by: #selector(NSResponder.insertBacktab(_:)))
             try await pause()
-            try require(homeField.currentEditor() != nil, "native Shift-Tab returns focus")
+            try requireInteraction(homeField.currentEditor() != nil, "native Shift-Tab returns focus")
         }
 
         await store.restoreAutomaticPaths()
         try await wait { homeField.stringValue == home.path && executableField.stringValue == executable.path }
-        try require(!store.hasManualPaths, "restore clears both overrides and drafts")
+        try requireInteraction(!store.hasManualPaths, "restore clears both overrides and drafts")
         let checks = ["preview-build-version", "preview-newer-version", "single-page-settings", "settings-overflow-scroll", "matching-widths", "accessibility-labels", "native-middle-truncation", "focus-without-override",
                       "select-all", "copy-paste", "return-commit", "focus-loss-commit", "invalid-draft", "close-and-reopen", "tab-navigation", "restore",
                       "shortcut-recording", "shortcut-validation", "shortcut-escape", "shortcut-caps-lock", "shortcut-focus-loss", "shortcut-window-blur",
@@ -219,7 +219,7 @@ enum SettingsInteractionChecks {
         let name = "veyra.settings.fixture.\(UUID().uuidString)"
         defer { NSWindow.removeFrame(usingName: name) }
         let original = SettingsWindow.make(hosting: NSHostingView(rootView: Color.clear), autosaveName: name)
-        try require(original.contentMinSize == SettingsWindowGeometry.minimumContentSize, "normal content minimum")
+        try requireInteraction(original.contentMinSize == SettingsWindowGeometry.minimumContentSize, "normal content minimum")
         let defaultSize = original.contentRect(forFrameRect: original.frame).size
         let screen = original.screen ?? NSScreen.main
         let chrome = original.frame.height - defaultSize.height
@@ -227,37 +227,32 @@ enum SettingsInteractionChecks {
             NSSize(width: min(SettingsWindowGeometry.defaultContentSize.width, $0.visibleFrame.width),
                    height: min(SettingsWindowGeometry.defaultContentSize.height, $0.visibleFrame.height - chrome))
         } ?? SettingsWindowGeometry.defaultContentSize
-        try require(defaultSize == expectedSize, "missing frame uses default size bounded by screen")
+        try requireInteraction(defaultSize == expectedSize, "missing frame uses default size bounded by screen")
         original.setContentSize(NSSize(width: 680, height: 500))
         let saved = original.frame
         original.close()
         original.setFrameAutosaveName("")
         let restored = SettingsWindow.make(hosting: NSHostingView(rootView: Color.clear), autosaveName: name)
-        try require(abs(restored.frame.width - saved.width) < 1 && abs(restored.frame.height - saved.height) < 1,
+        try requireInteraction(abs(restored.frame.width - saved.width) < 1 && abs(restored.frame.height - saved.height) < 1,
                     "recreated window restores size")
-        try require(abs(restored.frame.minX - saved.minX) < 1 && abs(restored.frame.minY - saved.minY) < 1,
+        try requireInteraction(abs(restored.frame.minX - saved.minX) < 1 && abs(restored.frame.minY - saved.minY) < 1,
                     "recreated window restores position")
         let before = restored.frame
         SettingsWindow.prepareForDisplay(restored)
         restored.close()
         SettingsWindow.prepareForDisplay(restored)
-        try require(restored.frame == before, "reopening does not recenter")
+        try requireInteraction(restored.frame == before, "reopening does not recenter")
         restored.close()
         restored.setFrameAutosaveName("")
         NSWindow.removeFrame(usingName: name)
         UserDefaults.standard.set("invalid fixture", forKey: "NSWindow Frame \(name)")
         let invalid = SettingsWindow.make(hosting: NSHostingView(rootView: Color.clear), autosaveName: name)
         defer { invalid.close(); invalid.setFrameAutosaveName("") }
-        try require(SettingsWindowGeometry.isValid(invalid.frame), "invalid saved frame recovers")
-        try require(invalid.contentRect(forFrameRect: invalid.frame).size == defaultSize, "invalid frame uses default size")
+        try requireInteraction(SettingsWindowGeometry.isValid(invalid.frame), "invalid saved frame recovers")
+        try requireInteraction(invalid.contentRect(forFrameRect: invalid.frame).size == defaultSize, "invalid frame uses default size")
         if let screen = invalid.screen ?? NSScreen.main {
-            try require(screen.visibleFrame.insetBy(dx: -1, dy: -1).contains(invalid.frame), "recovered frame stays visible")
+            try requireInteraction(screen.visibleFrame.insetBy(dx: -1, dy: -1).contains(invalid.frame), "recovered frame stays visible")
         }
-    }
-
-    private static func scrollView(in view: NSView) -> NSScrollView? {
-        if let scroll = view as? NSScrollView { return scroll }
-        return view.subviews.lazy.compactMap { scrollView(in: $0) }.first
     }
 
     private static func fields(in view: NSView) -> [NSTextField] {
@@ -272,26 +267,20 @@ enum SettingsInteractionChecks {
     }
 
     private static func sendKey(_ code: UInt16, flags: NSEvent.ModifierFlags, in window: NSWindow) {
-        if let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: flags,
-            timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil,
-            characters: "", charactersIgnoringModifiers: "", isARepeat: false, keyCode: code) {
+        if let event = InteractionTestSupport.key(code, characters: "", flags: flags, in: window) {
             NSApp.sendEvent(event)
         }
     }
 
     private static func focus(_ field: NSTextField, in window: NSWindow) throws -> NSTextView {
         window.makeFirstResponder(field)
-        guard let editor = field.currentEditor() as? NSTextView else { throw CheckError.failed("native field focus") }
+        guard let editor = field.currentEditor() as? NSTextView else { throw InteractionCheckError.failed("native field focus") }
         return editor
     }
 
     private static func replace(_ editor: NSTextView, with text: String) {
         editor.selectAll(nil)
         editor.insertText(text, replacementRange: editor.selectedRange())
-    }
-
-    private static func require(_ condition: Bool, _ check: String) throws {
-        if !condition { throw CheckError.failed(check) }
     }
 
     private static func pause() async throws { try await Task.sleep(for: .milliseconds(120)) }
@@ -301,10 +290,9 @@ enum SettingsInteractionChecks {
             if condition() { return }
             try await Task.sleep(for: .milliseconds(40))
         }
-        throw CheckError.failed("timed out waiting for settings update")
+        throw InteractionCheckError.failed("timed out waiting for settings update")
     }
 
-    private enum CheckError: Error { case failed(String) }
 }
 
 @MainActor
