@@ -286,6 +286,97 @@ final class LocalTaskCacheTests: XCTestCase {
         XCTAssertTrue(ProcessEvidence.parse(text, home: fixture.home.appendingPathComponent("other")).threadIDs.isEmpty)
     }
 
+    func testOnlyHomeLocksWithMatchingTargetIDsConfirmRunningTasks() throws {
+        let fixture = try SQLiteFixture()
+        let files = FileManager.default
+        let id = UUID().uuidString, other = UUID().uuidString
+        func lock(_ directory: String, _ name: String) throws -> URL {
+            let folder = fixture.home.appendingPathComponent(directory)
+            try files.createDirectory(at: folder, withIntermediateDirectories: true)
+            let url = folder.appendingPathComponent(name + ".lock")
+            try Data().write(to: url)
+            return url
+        }
+        func parse(_ path: URL) -> Set<String> {
+            ProcessEvidence.parse("p1\nccodex\nn\(path.path)\n", home: fixture.home).threadIDs
+        }
+        for directory in ["backup/thread-writer-locks", "sessions/other/thread-writer-locks",
+                          "thread-writer-locks/nested"] {
+            XCTAssertTrue(parse(try lock(directory, id)).isEmpty)
+        }
+        let genuine = try lock("thread-writer-locks", other)
+        XCTAssertEqual(parse(genuine), [other])
+        let alias = genuine.deletingLastPathComponent().appendingPathComponent(id + ".lock")
+        try files.createSymbolicLink(at: alias, withDestinationURL: genuine)
+        XCTAssertTrue(parse(alias).isEmpty)
+    }
+
+    func testProcessPathsMatchAliasesButNeverJustTheFilename() throws {
+        let fixture = try SQLiteFixture()
+        let root = fixture.home.appendingPathComponent("sessions")
+        let nested = root.appendingPathComponent("sub")
+        let files = FileManager.default
+        try files.createDirectory(at: nested, withIntermediateDirectories: true)
+        let open = root.appendingPathComponent("rollout-open.jsonl")
+        let other = nested.appendingPathComponent(open.lastPathComponent)
+        let different = root.appendingPathComponent("rollout-different.jsonl")
+        for file in [open, other, different] { try Data().write(to: file) }
+        let link = root.appendingPathComponent("rollout-link.jsonl")
+        try files.createSymbolicLink(at: link, withDestinationURL: open)
+        let directoryLink = fixture.home.appendingPathComponent("alias")
+        try files.createSymbolicLink(at: directoryLink, withDestinationURL: root)
+        func parse(_ path: String) -> ProcessEvidence {
+            ProcessEvidence.parse("p1\nccodex\nn\(path)\n", home: fixture.home)
+        }
+        let evidence = parse(open.path)
+        XCTAssertEqual(evidence.rolloutPaths, [open.path])
+        XCTAssertTrue(evidence.matches(threadID: "task", path: link.path))
+        XCTAssertTrue(evidence.matches(threadID: "task", path: directoryLink.appendingPathComponent(open.lastPathComponent).path))
+        XCTAssertTrue(parse(link.path).matches(threadID: "task", path: open.path))
+        XCTAssertFalse(evidence.matches(threadID: "task", path: other.path))
+        XCTAssertFalse(evidence.matches(threadID: "task", path: different.path))
+        XCTAssertFalse(evidence.matches(threadID: "task", path: root.appendingPathComponent("missing.jsonl").path))
+        try files.removeItem(at: link)
+        try files.createSymbolicLink(at: link, withDestinationURL: different)
+        XCTAssertFalse(parse(open.path).matches(threadID: "task", path: link.path))
+        XCTAssertTrue(parse(different.path).matches(threadID: "task", path: link.path))
+    }
+
+    func testSessionDirectoryLinkToBackupIsNotProcessEvidence() throws {
+        let fixture = try SQLiteFixture()
+        let backup = fixture.home.appendingPathComponent("backup")
+        let sessions = fixture.home.appendingPathComponent("sessions")
+        try FileManager.default.createDirectory(at: backup, withIntermediateDirectories: true)
+        try Data().write(to: backup.appendingPathComponent("rollout-other.jsonl"))
+        try FileManager.default.createSymbolicLink(at: sessions, withDestinationURL: backup)
+        let path = sessions.appendingPathComponent("rollout-other.jsonl").path
+        let evidence = ProcessEvidence.parse("p1\nccodex\nn\(path)\n", home: fixture.home)
+        XCTAssertTrue(evidence.rolloutPaths.isEmpty)
+        XCTAssertFalse(evidence.matches(threadID: "other", path: path))
+    }
+
+    func testPrivateTempSpellingAndHomeBoundaries() throws {
+        let files = FileManager.default
+        let home = URL(fileURLWithPath: "/private/tmp").appendingPathComponent(UUID().uuidString)
+        let archived = home.appendingPathComponent("archived_sessions")
+        try files.createDirectory(at: archived, withIntermediateDirectories: true)
+        defer { try? files.removeItem(at: home) }
+        let open = archived.appendingPathComponent("rollout-real.jsonl")
+        try Data().write(to: open)
+        let link = archived.appendingPathComponent("会话.jsonl")
+        try files.createSymbolicLink(at: link, withDestinationURL: open)
+        let other = try SQLiteFixture()
+        let outside = try other.log("outside")
+        let escape = archived.appendingPathComponent("rollout-escape.jsonl")
+        try files.createSymbolicLink(at: escape, withDestinationURL: outside)
+        let evidence = ProcessEvidence.parse("p1\nccodex\nn\(open.path)\nn\(escape.path)\nn\(outside.path)\n", home: home)
+        XCTAssertEqual(evidence.rolloutPaths, [open.path])
+        XCTAssertTrue(evidence.matches(threadID: "task", path: link.path))
+        XCTAssertTrue(evidence.matches(threadID: "task", path: open.path.replacingOccurrences(of: "/private/tmp/", with: "/tmp/")))
+        XCTAssertFalse(evidence.matches(threadID: "task", path: outside.path))
+        XCTAssertFalse(evidence.matches(threadID: "task", path: escape.path))
+    }
+
     private func unfinishedHistory(_ fixture: SQLiteFixture) throws {
         try fixture.execute("""
             PRAGMA journal_mode=WAL;
