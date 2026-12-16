@@ -2,6 +2,60 @@ import XCTest
 import Foundation
 
 final class RolloutReaderTests: XCTestCase {
+    func testSharedFirstLineReadsOnlyNewBytesEvenForLateRequests() throws {
+        for initiallyRequested in [false, true] {
+            let prefix = #"{"type":"session_meta","payload":{"instructions":""# + String(repeating: "x", count: 600_000)
+            let url = try file(prefix)
+            var reader = RolloutReader()
+            XCTAssertNil(try reader.read(url, readOriginator: initiallyRequested).originator)
+            XCTAssertEqual(reader.lastReadByteCount, prefix.utf8.count)
+            XCTAssertNil(try reader.read(url, readOriginator: true).originator)
+            XCTAssertEqual(reader.lastOpenCount, 0)
+            let extra = Data(repeating: 65, count: 65_536)
+            try append(extra, to: url)
+            XCTAssertNil(try reader.read(url, readOriginator: true).originator)
+            XCTAssertEqual(reader.lastReadByteCount, extra.count)
+            let suffix = "\",\"originator\":\"codex_vscode\"}}\n" + start + model + token
+            try append(suffix, to: url)
+            let result = try reader.read(url, readOriginator: true)
+            XCTAssertEqual(reader.lastReadByteCount, suffix.utf8.count)
+            XCTAssertEqual(result.originator, "codex_vscode")
+            XCTAssertEqual(result.boundary?.turnID, "turn")
+            XCTAssertEqual(result.model, "log-model")
+            XCTAssertEqual(result.usage?.total, 123)
+            _ = try reader.read(url, readOriginator: true)
+            XCTAssertEqual(reader.lastOpenCount, 0)
+        }
+    }
+
+    func testSharedLineHandlesEmptyMalformedAndNonHeaderRecords() throws {
+        for first in ["", "broken", String(start.dropLast())] {
+            let url = try file(first)
+            var reader = RolloutReader()
+            _ = try reader.read(url, readOriginator: true)
+            try append("\n" + model, to: url)
+            let result = try reader.read(url, readOriginator: true)
+            XCTAssertNil(result.originator)
+            XCTAssertEqual(result.model, "log-model")
+            XCTAssertEqual(result.boundary?.isRunning, first.hasPrefix("{") ? true : nil)
+            _ = try reader.read(url, readOriginator: true)
+            XCTAssertEqual(reader.lastOpenCount, 0)
+        }
+    }
+
+    func testSharedHeaderTruncationAndLateIndependentLookup() throws {
+        let url = try file(String(repeating: "x", count: 300_000))
+        var reader = RolloutReader()
+        _ = try reader.read(url, readOriginator: true)
+        let text = #"{"type":"session_meta","payload":{"originator":"cli"}}"# + "\n" + start + "unfinished"
+        try Data(text.utf8).write(to: url)
+        XCTAssertNil(try reader.read(url).originator)
+        XCTAssertEqual(try reader.read(url, readOriginator: true).originator, "cli")
+        XCTAssertEqual(reader.lastOpenCount, 1)
+        _ = try reader.read(url, readOriginator: true)
+        XCTAssertEqual(reader.lastOpenCount, 0)
+    }
+
     func testOriginatorReadsLongHeadersAndCachesResults() throws {
         let prefix = #"{"type":"session_meta","payload":{"originator":"codex_vscode","instructions":""#
         let suffix = "\"}}"
@@ -103,10 +157,44 @@ final class RolloutReaderTests: XCTestCase {
         try append(Data(line[cut..<(cut + 1)]), to: url)
         XCTAssertEqual(try reader.read(url).model, "log-model")
         XCTAssertEqual(reader.lastReadByteCount, 1)
+        XCTAssertEqual(reader.lastScannedByteCount, 1)
         let remainder = Data(line[(cut + 1)...])
         try append(remainder, to: url)
         XCTAssertEqual(try reader.read(url).model, "新模型🧪")
         XCTAssertEqual(reader.lastReadByteCount, remainder.count)
+        XCTAssertEqual(reader.lastScannedByteCount, remainder.count)
+        _ = try reader.read(url)
+        XCTAssertEqual(reader.lastScannedByteCount, 0)
+        XCTAssertEqual(reader.lastOpenCount, 0)
+    }
+
+    func testSameSizeRewriteDiscardsUnfinishedLine() throws {
+        let url = try file(start + model + token + "old")
+        var reader = RolloutReader()
+        _ = try reader.read(url)
+        let newModel = model.replacingOccurrences(of: "log-model", with: "new-model")
+        try Data((start + newModel + token + "new").utf8).write(to: url)
+        try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSince1970: 1234)], ofItemAtPath: url.path)
+        XCTAssertEqual(try reader.read(url).model, "new-model")
+        XCTAssertEqual(reader.lastOpenCount, 1)
+        XCTAssertEqual(reader.lastScannedByteCount, 0)
+    }
+
+    func testCancelledAppendLeavesPreviousCursorIntact() async throws {
+        let url = try file(start + model + token)
+        var reader = RolloutReader()
+        _ = try reader.read(url)
+        let update = model.replacingOccurrences(of: "log-model", with: "new-model")
+        try append(update, to: url)
+        let task = Task { [reader] in
+            var copy = reader
+            withUnsafeCurrentTask { $0?.cancel() }
+            XCTAssertThrowsError(try copy.read(url)) { XCTAssertTrue($0 is CancellationError) }
+            return copy
+        }
+        var recovered = try await task.value
+        XCTAssertEqual(try recovered.read(url).model, "new-model")
+        XCTAssertEqual(recovered.lastScannedByteCount, update.utf8.count)
     }
 
     func testReplacementAndTruncationClearPartialState() throws {

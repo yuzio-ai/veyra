@@ -31,6 +31,22 @@ final class TaskAPICostReaderTests: XCTestCase {
         return ledger.result(expected: nil)
     }
 
+    func testLargeUsageCompletedAcrossPollsMatchesColdLedger() async throws {
+        let padding = String(repeating: "a", count: 550_000)
+        let text = model("gpt-6.1-sol") + "{\"padding\":\"" + padding
+        let url = try file(text)
+        let reader = TaskAPICostReader()
+        _ = try await reader.estimate(url: url)
+        let suffix = padding + "\"," + usage(1_000_000, 0, 0).dropFirst()
+        try append(suffix, to: url)
+        let result = try await reader.estimate(url: url)
+        let cold = try await TaskAPICostReader().estimate(url: url)
+        let bytes = await reader.lastScannedByteCount
+        XCTAssertEqual(bytes, suffix.utf8.count)
+        XCTAssertEqual(result, cold)
+        XCTAssertEqual(result.total?.amountUSD, 2)
+    }
+
     func testHistorySwitchesModelsAndRepeatedCountsAreNotAddedAgain() {
         let text = model("gpt-6.1-sol") + usage(1_000_000, 0, 0) + usage(1_000_000, 0, 0)
             + model("gpt-6.1-terra") + usage(2_000_000, 0, 0)

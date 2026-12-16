@@ -98,7 +98,7 @@ actor TaskSessionStatisticsReader {
         let identity: String
         var offset: UInt64 = 0
         var modified: Date?
-        var partial = Data()
+        var scanner = JSONLLineScanner()
         var ledger: TaskSessionLedger
         var statistics = TaskSessionStatistics()
         var access: UInt64 = 0
@@ -125,22 +125,12 @@ actor TaskSessionStatisticsReader {
             lastOpenCount = 1
             try file.seek(toOffset: cursor.offset)
             while cursor.offset < size {
-                try Task.checkCancellation()
-                let data = try file.read(upToCount: Int(min(256 * 1_024, size - cursor.offset))) ?? Data()
-                guard !data.isEmpty else { throw CocoaError(.fileReadCorruptFile) }
-                cursor.offset += UInt64(data.count); lastReadByteCount += data.count
-                let retainedCount = cursor.partial.count
-                cursor.partial.append(data)
-                var start = cursor.partial.startIndex
-                var searchStart = cursor.partial.index(start, offsetBy: retainedCount)
-                while searchStart < cursor.partial.endIndex {
-                    let newline = cursor.partial[searchStart...].firstIndex(of: 0x0a)
-                    guard let newline else { break }
+                let count = try cursor.scanner.readChunk(from: file, remaining: size - cursor.offset) { line in
                     try Task.checkCancellation()
-                    cursor.ledger.apply(Data(cursor.partial[start..<newline]))
-                    start = cursor.partial.index(after: newline); searchStart = start
+                    cursor.ledger.apply(line)
                 }
-                cursor.partial.removeSubrange(..<start)
+                cursor.offset += UInt64(count)
+                lastReadByteCount += count
             }
         }
         if lastReadByteCount > 0 { cursor.statistics = cursor.ledger.result() }

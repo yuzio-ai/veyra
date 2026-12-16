@@ -25,6 +25,7 @@
 				Core/CodexLocation.swift,
 				Core/ContextWindowUsage.swift,
 				Core/GlobalShortcut.swift,
+				Core/JSONLLineScanner.swift,
 				Core/JSONValue.swift,
 				Core/Localization.swift,
 				Core/LocalTaskReader.swift,

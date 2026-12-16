@@ -31,6 +31,22 @@ final class TaskSessionStatisticsTests: XCTestCase {
         try file.seekToEnd(); try file.write(contentsOf: Data(text.utf8))
     }
 
+    func testLongToolRecordAcrossPollsPreservesTimingAndTTFT() async throws {
+        let padding = String(repeating: "a", count: 550_000)
+        let url = try file("{\"padding\":\"" + padding)
+        let reader = TaskSessionStatisticsReader()
+        _ = try await reader.read(url: url, threadID: "root")
+        let suffix = padding + "\"," + tool("large", "1000", "1200").dropFirst() + completed("t", "400")
+        try append(suffix, to: url)
+        let result = try await reader.read(url: url, threadID: "root")
+        let cold = try await TaskSessionStatisticsReader().read(url: url, threadID: "root")
+        let bytes = await reader.lastReadByteCount
+        XCTAssertEqual(bytes, suffix.utf8.count)
+        XCTAssertEqual(result, cold)
+        XCTAssertEqual(result.toolMilliseconds, 200)
+        XCTAssertEqual(result.meanTTFTMilliseconds, 400)
+    }
+
     func testParallelNestedDuplicateAndFailedToolsCountTheirUnion() {
         let text = tool("a", "1000", "5000") + tool("b", "2000", "3000", type: "McpToolCall")
             + tool("a", "1000", "5000") + tool("c", "4000", "8000", status: "failed")

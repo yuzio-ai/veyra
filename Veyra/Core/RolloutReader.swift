@@ -21,6 +21,10 @@ struct RolloutState: Sendable {
 enum RolloutEvent {
     static func apply(_ line: Data, to state: inout RolloutState, newestFirst: Bool = false) {
         guard let event = try? JSONValue.decode(line) else { return }
+        apply(event, to: &state, newestFirst: newestFirst)
+    }
+
+    static func apply(_ event: JSONValue, to state: inout RolloutState, newestFirst: Bool = false) {
         state.display.apply(event, newestFirst: newestFirst)
         state.context.apply(event, newestFirst: newestFirst)
         let payload = event["payload"]
@@ -55,26 +59,49 @@ enum RolloutEvent {
 }
 
 struct RolloutReader {
-    private struct HeaderCursor {
-        var data = Data()
-        var offset: UInt64 = 0
-        var checked = false
+    private enum HeaderState {
+        case notRequested
+        case sharedFirstLine
+        case independent(JSONLLineBuffer)
+        case checked
+
+        mutating func request(didReachStart: Bool, partialBytes: Int, offset: UInt64) {
+            guard case .notRequested = self else { return }
+            // A partial covering the entire snapshot proves no newline has occurred.
+            self = didReachStart && UInt64(partialBytes) == offset
+                ? .sharedFirstLine : .independent(JSONLLineBuffer())
+        }
+
+        func needsRead(size: UInt64) -> Bool {
+            guard case .independent(let buffer) = self else { return false }
+            return UInt64(buffer.byteCount) < size
+        }
     }
+
     private struct Cursor {
         var identity: String
         var offset: UInt64
         var modified: Date?
-        var partial: Data
+        var scanner: JSONLLineScanner
         var state: RolloutState
         var didReachStart: Bool
-        var header: HeaderCursor?
+        var header: HeaderState
     }
     private var cursors: [String: Cursor] = [:]
-    private let chunkSize = 256 * 1_024
+    private(set) var lastScannedByteCount = 0
     private(set) var lastReadByteCount = 0
     private(set) var lastOpenCount = 0
 
     mutating func read(_ url: URL, requireBoundary: Bool = true, readOriginator: Bool = false) throws -> RolloutState {
+        // Release Foundation's temporary file buffers between logs, even when
+        // one polling task consumes many large records without suspending.
+        try autoreleasepool {
+            try readSession(url, requireBoundary: requireBoundary, readOriginator: readOriginator)
+        }
+    }
+
+    private mutating func readSession(_ url: URL, requireBoundary: Bool, readOriginator: Bool) throws -> RolloutState {
+        lastScannedByteCount = 0
         lastReadByteCount = 0
         lastOpenCount = 0
         let attributes = try FileManager.default.attributesOfItem(atPath: url.path)
@@ -88,26 +115,35 @@ struct RolloutReader {
         }
         if var cursor = previous,
            cursor.didReachStart || hasRequiredFields(cursor.state, requireBoundary: requireBoundary) {
-            if size > cursor.offset || (readOriginator && (cursor.header == nil || (!cursor.header!.checked && size > cursor.header!.offset))) {
+            if readOriginator {
+                cursor.header.request(didReachStart: cursor.didReachStart,
+                                      partialBytes: cursor.scanner.partialByteCount, offset: cursor.offset)
+            }
+            if size > cursor.offset || (readOriginator && cursor.header.needsRead(size: size)) {
                 let file = try FileHandle(forReadingFrom: url)
                 lastOpenCount = 1
                 defer { try? file.close() }
                 try file.seek(toOffset: cursor.offset)
-                var remaining = size - cursor.offset
-                while remaining > 0 {
-                    let data = try file.read(upToCount: Int(min(UInt64(chunkSize), remaining))) ?? Data()
-                    lastReadByteCount += data.count
-                    if data.isEmpty { break }
-                    remaining -= UInt64(data.count); cursor.offset += UInt64(data.count)
-                    cursor.partial.append(data)
-                    consumeLines(from: &cursor.partial, state: &cursor.state)
+                while cursor.offset < size {
+                    let count = try cursor.scanner.readChunk(from: file, remaining: size - cursor.offset) { line in
+                        if case .sharedFirstLine = cursor.header {
+                            cursor.header = .checked
+                            guard let event = try? JSONValue.decode(line) else { return }
+                            Self.applyOriginator(event, to: &cursor.state)
+                            RolloutEvent.apply(event, to: &cursor.state)
+                        } else {
+                            RolloutEvent.apply(line, to: &cursor.state)
+                        }
+                    }
+                    cursor.offset += UInt64(count)
+                    lastReadByteCount += count
+                    lastScannedByteCount += count
                 }
                 if readOriginator {
-                    var header = cursor.header ?? HeaderCursor()
-                    if !header.checked { try readHeader(file, size: size, header: &header, state: &cursor.state) }
-                    cursor.header = header
+                    try readHeader(file, size: size, header: &cursor.header, state: &cursor.state)
                 }
             }
+            try Task.checkCancellation()
             cursor.modified = modified
             cursor.state.modifiedAt = modified
             cursors[url.path] = cursor
@@ -116,63 +152,92 @@ struct RolloutReader {
         let file = try FileHandle(forReadingFrom: url)
         lastOpenCount = 1
         defer { try? file.close() }
-        var state = RolloutState(), partial = Data(), fragments: [Data] = []
+        var state = RolloutState(), partial = JSONLLineBuffer(), fragments = JSONLLineBuffer()
         var position = size
         var collectingPartial = true
         while position > 0 {
-            let start = position > UInt64(chunkSize) ? position - UInt64(chunkSize) : 0
-            try file.seek(toOffset: start)
-            let data = try file.read(upToCount: Int(position - start)) ?? Data()
-            lastReadByteCount += data.count
-            let parts = data.split(separator: UInt8(0x0a), omittingEmptySubsequences: false)
-            // A newline closes the line to its right in a reverse scan. Keep
-            // fragments in scan order and assemble only when its start is known.
-            for part in parts.dropFirst().reversed() {
-                fragments.append(Data(part))
-                let line = joinBackwardFragments(&fragments)
-                if collectingPartial { partial = line; collectingPartial = false }
-                else { RolloutEvent.apply(line, to: &state, newestFirst: true) }
-            }
-            if let first = parts.first { fragments.append(Data(first)) }
-            if start == 0 {
-                let line = joinBackwardFragments(&fragments)
-                if collectingPartial { partial = line; collectingPartial = false }
-                else { RolloutEvent.apply(line, to: &state, newestFirst: true) }
+            try Task.checkCancellation()
+            let start = position > UInt64(JSONLLineScanner.chunkSize) ? position - UInt64(JSONLLineScanner.chunkSize) : 0
+            try autoreleasepool {
+                try file.seek(toOffset: start)
+                let data = try file.read(upToCount: Int(position - start)) ?? Data()
+                guard data.count == Int(position - start) else { throw CocoaError(.fileReadCorruptFile) }
+                lastReadByteCount += data.count
+                let parts = data.split(separator: UInt8(0x0a), omittingEmptySubsequences: false)
+                // A newline closes the line to its right in a reverse scan. Keep
+                // fragments in scan order and assemble only when its start is known.
+                for part in parts.dropFirst().reversed() {
+                    try fragments.append(part, backwards: true)
+                    fragments.finishBackwardScan()
+                    if collectingPartial {
+                        partial = fragments
+                        fragments = JSONLLineBuffer()
+                        collectingPartial = false
+                    } else {
+                        RolloutEvent.apply(fragments.takeLine(), to: &state, newestFirst: true)
+                    }
+                }
+                if let first = parts.first {
+                    try fragments.append(first, backwards: true, wholeFileChunk: first.count == JSONLLineScanner.chunkSize)
+                }
+                if start == 0 {
+                    fragments.finishBackwardScan()
+                    if collectingPartial { partial = fragments }
+                    else { RolloutEvent.apply(fragments.takeLine(), to: &state, newestFirst: true) }
+                }
             }
             position = start
             if hasRequiredFields(state, requireBoundary: requireBoundary) { break }
         }
-        var header: HeaderCursor?
+        var header = HeaderState.notRequested
         if readOriginator {
-            var current = HeaderCursor()
-            try readHeader(file, size: size, header: &current, state: &state)
-            header = current
+            header.request(didReachStart: position == 0, partialBytes: partial.byteCount, offset: size)
+            try readHeader(file, size: size, header: &header, state: &state)
         }
+        try Task.checkCancellation()
         state.modifiedAt = modified
-        cursors[url.path] = Cursor(identity: identity, offset: size, modified: modified, partial: partial,
+        cursors[url.path] = Cursor(identity: identity, offset: size, modified: modified,
+                                   scanner: JSONLLineScanner(buffer: partial),
                                    state: state, didReachStart: position == 0, header: header)
         return state
     }
 
-    /// Read the first line in bounded chunks, retaining incomplete headers for later appends.
-    private mutating func readHeader(_ file: FileHandle, size: UInt64, header: inout HeaderCursor, state: inout RolloutState) throws {
-        try file.seek(toOffset: header.offset)
-        while header.offset < size {
-            let data = try file.read(upToCount: Int(min(64 * 1024, size - header.offset))) ?? Data()
-            lastReadByteCount += data.count
-            guard !data.isEmpty else { return }
-            if let end = data.firstIndex(of: 0x0a) {
-                header.data.append(data[..<end])
-                if let event = try? JSONValue.decode(header.data), event["type"].string == "session_meta" {
-                    state.originator = TaskText.nonempty(event["payload"]["originator"].string)
+    private static func applyOriginator(_ event: JSONValue, to state: inout RolloutState) {
+        if event["type"].string == "session_meta" {
+            state.originator = TaskText.nonempty(event["payload"]["originator"].string)
+        }
+    }
+
+    /// Tail scans can stop before the first line. Read just that line when needed.
+    private mutating func readHeader(_ file: FileHandle, size: UInt64,
+                                     header: inout HeaderState, state: inout RolloutState) throws {
+        guard case .independent(var buffer) = header, UInt64(buffer.byteCount) < size else { return }
+        try file.seek(toOffset: UInt64(buffer.byteCount))
+        while UInt64(buffer.byteCount) < size {
+            try Task.checkCancellation()
+            let complete = try autoreleasepool {
+                let count = Int(min(64 * 1024, size - UInt64(buffer.byteCount)))
+                guard let data = try file.read(upToCount: count), !data.isEmpty else {
+                    throw CocoaError(.fileReadCorruptFile)
                 }
-                header.data = Data()
-                header.checked = true
+                lastReadByteCount += data.count
+                if let end = JSONLLineScanner.firstNewline(in: data, from: data.startIndex) {
+                    try buffer.append(data[..<end])
+                    return true
+                }
+                try buffer.append(data, remaining: size - UInt64(buffer.byteCount) - UInt64(data.count))
+                return false
+            }
+            if complete {
+                if let event = try? JSONValue.decode(buffer.takeLine()) {
+                    Self.applyOriginator(event, to: &state)
+                }
+                header = .checked
                 return
             }
-            header.data.append(data)
-            header.offset += UInt64(data.count)
         }
+        buffer.seal()
+        header = .independent(buffer)
     }
 
     private func hasRequiredFields(_ state: RolloutState, requireBoundary: Bool) -> Bool {
@@ -180,20 +245,5 @@ struct RolloutReader {
             && (!requireBoundary || state.boundary != nil)
     }
 
-    private func joinBackwardFragments(_ fragments: inout [Data]) -> Data {
-        if fragments.count == 1 { return fragments.removeLast() }
-        var line = Data()
-        line.reserveCapacity(fragments.reduce(0) { $0 + $1.count })
-        for fragment in fragments.reversed() { line.append(fragment) }
-        fragments.removeAll(keepingCapacity: true)
-        return line
-    }
-
-    private func consumeLines(from data: inout Data, state: inout RolloutState) {
-        while let newline = data.firstIndex(of: 0x0a) {
-            RolloutEvent.apply(Data(data[..<newline]), to: &state)
-            data.removeSubrange(...newline)
-        }
-    }
     mutating func keepOnly(paths: Set<String>) { cursors = cursors.filter { paths.contains($0.key) } }
 }

@@ -37,6 +37,24 @@ final class SQLiteFixture {
 }
 
 final class LocalTaskCacheTests: XCTestCase {
+    func testSharedUnfinishedHeaderIsReadOnceAcrossThreads() async throws {
+        let fixture = try SQLiteFixture()
+        try fixture.threads()
+        let url = fixture.home.appendingPathComponent("shared.jsonl")
+        let prefix = #"{"type":"session_meta","payload":{"originator":"codex_vscode","extra":""# + String(repeating: "a", count: 540_000)
+        try Data(prefix.utf8).write(to: url)
+        for id in ["one", "two"] { try fixture.insert(id, path: url) }
+        let reader = LocalTaskReader { _ in ProcessEvidence(threadIDs: ["one", "two"]) }
+        let initial = try await reader.fetch(home: fixture.home)
+        XCTAssertEqual(initial.metrics.rolloutBytes, prefix.utf8.count)
+        let suffix = Data("\"}}\n".utf8)
+        try suffix.appendTo(url)
+        let completed = try await reader.fetch(home: fixture.home)
+        XCTAssertEqual(completed.metrics.rolloutBytes, suffix.count)
+        XCTAssertEqual(completed.metrics.rolloutOpens, 1)
+        XCTAssertEqual(completed.tasks.map(\.recordedOrigin), [.ide, .ide])
+    }
+
     func testRecordedTUIOriginDistinguishesCLIWhenSourcesMatch() async throws {
         let fixture = try SQLiteFixture()
         try fixture.threads()

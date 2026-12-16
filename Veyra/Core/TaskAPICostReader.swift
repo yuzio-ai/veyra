@@ -77,7 +77,7 @@ actor TaskAPICostReader {
         var identity: String
         var offset: UInt64 = 0
         var modified: Date?
-        var partial = Data()
+        var scanner = JSONLLineScanner()
         var ledger = TaskAPICostLedger()
         var access: UInt64 = 0
     }
@@ -86,7 +86,6 @@ actor TaskAPICostReader {
     private(set) var lastReadByteCount = 0
     private(set) var lastScannedByteCount = 0
     private(set) var lastOpenCount = 0
-    private let chunkSize = 256 * 1_024
 
     func estimate(url: URL, expected: TokenUsage? = nil) throws -> TaskAPICostEstimate {
         lastReadByteCount = 0; lastScannedByteCount = 0; lastOpenCount = 0
@@ -104,26 +103,12 @@ actor TaskAPICostReader {
             lastOpenCount = 1
             try file.seek(toOffset: cursor.offset)
             while cursor.offset < size {
-                try Task.checkCancellation()
-                let data = try file.read(upToCount: Int(min(UInt64(chunkSize), size - cursor.offset))) ?? Data()
-                guard !data.isEmpty else { throw CocoaError(.fileReadCorruptFile) }
-                cursor.offset += UInt64(data.count); lastReadByteCount += data.count
-                // Retained bytes have already been searched for newlines,
-                // including an unfinished line carried over from a prior read.
-                let retainedCount = cursor.partial.count
-                cursor.partial.append(data)
-                var start = cursor.partial.startIndex
-                var searchStart = cursor.partial.index(start, offsetBy: retainedCount)
-                while searchStart < cursor.partial.endIndex {
-                    let newline = cursor.partial[searchStart...].firstIndex(of: 0x0a)
-                    let next = newline.map { cursor.partial.index(after: $0) } ?? cursor.partial.endIndex
-                    lastScannedByteCount += cursor.partial.distance(from: searchStart, to: next)
-                    guard let newline else { break }
-                    cursor.ledger.apply(Data(cursor.partial[start..<newline]))
-                    start = next
-                    searchStart = next
+                let count = try cursor.scanner.readChunk(from: file, remaining: size - cursor.offset) { line in
+                    cursor.ledger.apply(line)
                 }
-                cursor.partial.removeSubrange(..<start)
+                cursor.offset += UInt64(count)
+                lastReadByteCount += count
+                lastScannedByteCount += count
             }
         }
         try Task.checkCancellation()
