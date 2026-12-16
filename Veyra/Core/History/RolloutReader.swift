@@ -99,6 +99,10 @@ struct RolloutFile {
         modified = Date(timeIntervalSince1970: Double(info.st_mtimespec.tv_sec) + Double(info.st_mtimespec.tv_nsec) / 1e9)
     }
 
+    func canResume(identity: Identity, offset: UInt64, modified: Date?) -> Bool {
+        self.identity == identity && (size > offset || (size == offset && self.modified == modified))
+    }
+
     func open() throws -> FileHandle {
         let descriptor = try Self.withPath(url) { path in
             let fd = Darwin.open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW_ANY | O_NONBLOCK)
@@ -226,9 +230,7 @@ struct RolloutReader {
         let source = try RolloutFile(url, scope: scope)
         let size = source.size, identity = source.identity, modified = source.modified
         let previous: Cursor? = cursors[url.path].flatMap { cursor in
-            guard cursor.identity == identity, size >= cursor.offset,
-                  !(size == cursor.offset && modified != cursor.modified) else { return nil }
-            return cursor
+            source.canResume(identity: cursor.identity, offset: cursor.offset, modified: cursor.modified) ? cursor : nil
         }
         if var cursor = previous,
            cursor.didReachStart || hasRequiredFields(cursor.state, requireBoundary: requireBoundary) {

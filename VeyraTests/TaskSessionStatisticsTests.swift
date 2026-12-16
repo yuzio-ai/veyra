@@ -31,6 +31,20 @@ final class TaskSessionStatisticsTests: XCTestCase {
         try file.seekToEnd(); try file.write(contentsOf: Data(text.utf8))
     }
 
+    func testSharedFileKeepsIndependentCursorsPerThread() async throws {
+        let url = try file(tool("one", "1000", "2000") + completed("t", "100"))
+        let reader = TaskSessionStatisticsReader()
+        let first = try await reader.read(url: url, threadID: "root")
+        let other = try await reader.read(url: url, threadID: "other")
+        XCTAssertEqual(first.ttftSampleCount, 1)
+        XCTAssertEqual(other.ttftSampleCount, 0)
+        XCTAssertNil(other.toolMilliseconds)
+        let cached = try await reader.read(url: url, threadID: "root")
+        let opens = await reader.lastOpenCount
+        XCTAssertEqual(cached, first)
+        XCTAssertEqual(opens, 0)
+    }
+
     func testLongToolRecordAcrossPollsPreservesTimingAndTTFT() async throws {
         let padding = String(repeating: "a", count: 550_000)
         let url = try file("{\"padding\":\"" + padding)

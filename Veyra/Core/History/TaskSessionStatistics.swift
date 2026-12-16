@@ -94,52 +94,23 @@ actor TaskSessionStatisticsReader {
     static let shared = TaskSessionStatisticsReader()
 
     private struct Key: Hashable { let url: URL; let threadID: String }
-    private struct Cursor {
-        let identity: RolloutFile.Identity
-        var offset: UInt64 = 0
-        var modified: Date?
-        var scanner = JSONLLineScanner()
+    private struct State {
         var ledger: TaskSessionLedger
         var statistics = TaskSessionStatistics()
-        var access: UInt64 = 0
     }
-    private var cursors: [Key: Cursor] = [:]
-    private var access: UInt64 = 0
-    private(set) var lastReadByteCount = 0
-    private(set) var lastOpenCount = 0
+    private var history = SessionHistoryCache<Key, State>()
+    var lastReadByteCount: Int { history.lastReadByteCount }
+    var lastOpenCount: Int { history.lastOpenCount }
 
     func read(url: URL, threadID: String, pinned: Bool = false) throws -> TaskSessionStatistics {
-        lastReadByteCount = 0; lastOpenCount = 0
-        try Task.checkCancellation()
-        let source = try RolloutFile(url, pinned: pinned)
-        let size = source.size, identity = source.identity, modified = source.modified
         let key = Key(url: url, threadID: threadID)
-        let previous = cursors[key].flatMap {
-            $0.identity == identity && size >= $0.offset && !(size == $0.offset && modified != $0.modified) ? $0 : nil
-        }
-        var cursor = previous ?? Cursor(identity: identity, ledger: TaskSessionLedger(threadID: threadID))
-        if previous == nil || size > cursor.offset {
-            let file = try source.open()
-            defer { try? file.close() }
-            lastOpenCount = 1
-            try file.seek(toOffset: cursor.offset)
-            while cursor.offset < size {
-                let count = try cursor.scanner.readChunk(from: file, remaining: size - cursor.offset) { line in
-                    try Task.checkCancellation()
-                    cursor.ledger.apply(line)
-                }
-                cursor.offset += UInt64(count)
-                lastReadByteCount += count
-            }
-        }
-        if lastReadByteCount > 0 { cursor.statistics = cursor.ledger.result() }
-        try Task.checkCancellation()
-        access &+= 1; cursor.access = access; cursor.modified = modified
-        cursors[key] = cursor
-        if cursors.count > 32, let oldest = cursors.min(by: { $0.value.access < $1.value.access })?.key {
-            cursors.removeValue(forKey: oldest)
-        }
-        return cursor.statistics
+        return try history.read(url: url, key: key, pinned: pinned,
+                                initial: State(ledger: TaskSessionLedger(threadID: threadID))) { state, line in
+            try Task.checkCancellation()
+            state.ledger.apply(line)
+        } finish: { state in
+            state.statistics = state.ledger.result()
+        }.statistics
     }
 }
 

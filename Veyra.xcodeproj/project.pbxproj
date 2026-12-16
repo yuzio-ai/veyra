@@ -27,6 +27,7 @@
 				Core/History/JSONLLineScanner.swift,
 				Core/History/RolloutDisplay.swift,
 				Core/History/RolloutReader.swift,
+				Core/History/SessionHistoryCache.swift,
 				Core/History/TaskAPICost.swift,
 				Core/History/TaskAPICostReader.swift,
 				Core/History/TaskSessionStatistics.swift,

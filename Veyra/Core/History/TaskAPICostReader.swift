@@ -73,49 +73,15 @@ struct TaskAPICostLedger: Sendable {
 actor TaskAPICostReader {
     static let shared = TaskAPICostReader()
 
-    private struct Cursor {
-        let identity: RolloutFile.Identity
-        var offset: UInt64 = 0
-        var modified: Date?
-        var scanner = JSONLLineScanner()
-        var ledger = TaskAPICostLedger()
-        var access: UInt64 = 0
-    }
-    private var cursors: [URL: Cursor] = [:]
-    private var access: UInt64 = 0
-    private(set) var lastReadByteCount = 0
-    private(set) var lastScannedByteCount = 0
-    private(set) var lastOpenCount = 0
+    private var history = SessionHistoryCache<URL, TaskAPICostLedger>()
+    var lastReadByteCount: Int { history.lastReadByteCount }
+    var lastOpenCount: Int { history.lastOpenCount }
 
     func estimate(url: URL, expected: TokenUsage? = nil, pinned: Bool = false) throws -> TaskAPICostEstimate {
-        lastReadByteCount = 0; lastScannedByteCount = 0; lastOpenCount = 0
-        try Task.checkCancellation()
-        let source = try RolloutFile(url, pinned: pinned)
-        let size = source.size, identity = source.identity, modified = source.modified
-        let previous = cursors[url].flatMap {
-            $0.identity == identity && size >= $0.offset && !(size == $0.offset && modified != $0.modified) ? $0 : nil
+        let ledger = try history.read(url: url, key: url, pinned: pinned, initial: TaskAPICostLedger()) {
+            $0.apply($1)
         }
-        var cursor = previous ?? Cursor(identity: identity)
-        if previous == nil || size > cursor.offset {
-            let file = try source.open()
-            defer { try? file.close() }
-            lastOpenCount = 1
-            try file.seek(toOffset: cursor.offset)
-            while cursor.offset < size {
-                let count = try cursor.scanner.readChunk(from: file, remaining: size - cursor.offset) { line in
-                    cursor.ledger.apply(line)
-                }
-                cursor.offset += UInt64(count)
-                lastReadByteCount += count
-                lastScannedByteCount += count
-            }
-        }
-        try Task.checkCancellation()
-        access &+= 1; cursor.access = access; cursor.modified = modified
-        cursors[url] = cursor
-        if cursors.count > 32, let oldest = cursors.min(by: { $0.value.access < $1.value.access })?.key {
-            cursors.removeValue(forKey: oldest)
-        }
-        return cursor.ledger.result(expected: expected)
+        // The same bytes can be requested for a different UI snapshot.
+        return ledger.result(expected: expected)
     }
 }
