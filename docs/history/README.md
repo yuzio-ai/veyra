@@ -12,6 +12,7 @@
 
 | 文件 | 记录日期 | 内容 | 归档原因 |
 | --- | --- | --- | --- |
+| [monitor-simplification-2026-12-16.md](monitor-simplification-2026-12-16.md) | 2026-12-16 | 监控状态、面板分组与增量历史读取 | 仅适用于本次精简前后的源码及合成负载 |
 | [dashboard-removal-validation.md](dashboard-removal-validation.md) | 2026-10-29 | Dashboard 移除范围与证据 | Dashboard 功能已移除 |
 | [provider-removal-validation.md](provider-removal-validation.md) | 2026-10-31 | 服务商管理、取钥命令移除 | 功能已移除，迁移说明见[使用指南](../user-guide.zh-CN.md#旧版服务商功能迁移) |
 | [stale-code-cleanup-validation.md](stale-code-cleanup-validation.md) | 2026-10-30 | 本地额度解析与旧代码清理 | 相关代码已删除 |

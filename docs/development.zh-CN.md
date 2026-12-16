@@ -2,6 +2,14 @@
 
 本文所有命令都从仓库根目录执行。项目使用 Xcode 26、Swift 6 和 macOS 14 部署目标，不包含第三方 Swift 包或构建依赖。
 
+## 源码结构与刷新流程
+
+- `Veyra/App/` 保留入口、菜单栏控制器及状态管理。`Monitor/` 包含面板布局、额度、任务列表、任务行和明细，`Settings/` 包含设置视图，`Support/` 包含原生控件和窗口支持。
+- `Veyra/Core/Tasks/` 负责本地读取、进程证据、项目归属和分组。`History/` 负责日志、上下文、费用与计时，`Quota/` 负责额度 RPC、重置次数和冷却策略。新增或移动 Core 文件时同步测试 target 的 `membershipExceptions`。
+- `Veyra/Development/` 放置诊断、预览和交互检查。它仍属于应用 target，保留下文的 Release 命令。启动参数由 `AppArguments` 一次解析，预览外观和焦点跟踪通过菜单配置传入。
+- 每轮本地读取按目录发现数据库，优先使用主目录内的最高版本，缺失项再从 `sqlite/` 补齐。成功时项目解析复用本轮选定的状态库路径。读取失败时，保留最近成功时间，将已有任务标为待确认并重新解析归属。
+- 菜单栏从监控状态生成图标和提示。运行数随任务更新，面板按需生成项目分组，任务或祖先变化时使分组缓存失效。图标输入未变化时仍允许外观和高亮变化触发重绘。
+
 ## 构建与测试
 
 ```sh
@@ -197,7 +205,7 @@ iconutil -c icns build/Veyra.iconset -o Veyra/AppIcon.icns
 
 `previews menu --native-only --language en` 可仅执行六种固定外观的原生弹窗检查。其缓存范围与完整预览分开，不能替代完整中英文布局证据。
 
-GUI 夹具的许可、进程回执、隔离数据和布局先写入临时验证目录，避免 Documents 的访问检查阻塞启动；完成或失败后将证据归档到仓库的本次输出目录。布局预览与原生菜单夹具均通过 LaunchServices 启动独立的 Debug 应用实例，传入固定预览参数和隔离 `CODEX_HOME`，以支持布局夹具内的原生键盘检查。菜单键盘检查要求应用已激活、弹窗是 key window，且任务用量展开按钮已成为 first responder，再通过原生窗口发送合成 Escape 事件。仅本地 Codex 任务且无额度服务的场景也检查真实 key window 和 Escape 关闭。菜单专项先等待独立身份的固定宿主激活，再启动预览；宿主只向预览 PID 交出激活权限。结果同时记录 `appWasActive`、`windowWasKey`、`openedFromBackground`、`previousApplicationRestored`；缺少任一焦点证据不能算通过。这仍是合成事件证据，不代表硬件键盘或 VoiceOver 人工验收。
+GUI 夹具的许可、进程回执、隔离数据和布局先写入临时验证目录，避免 Documents 的访问检查阻塞启动；完成或失败后将证据归档到仓库的本次输出目录。布局预览与原生菜单夹具均通过 LaunchServices 启动独立的 Debug 应用实例，传入固定预览参数和隔离 `CODEX_HOME`，以支持布局夹具内的原生键盘检查。菜单键盘检查要求应用已激活、弹窗是 key window，且任务用量展开按钮已成为 first responder，再通过原生窗口发送合成 Escape 事件。仅本地 Codex 任务且无额度服务的场景也检查真实 key window 和 Escape 关闭。完整菜单验证先执行六种原生外观检查，再生成指定语言的布局。检查时保持 Mac 解锁，避免切换前台应用。宿主未能激活时会提前失败，该轮不会产生后续布局。每种外观先等待独立身份的固定宿主激活，再启动菜单预览；宿主只向预览 PID 交出激活权限。结果同时记录 `appWasActive`、`windowWasKey`、`openedFromBackground`、`previousApplicationRestored`；缺少任一焦点证据不能算通过。这仍是合成事件证据，不代表硬件键盘或 VoiceOver 人工验收。
 
 每次夹具启动都有独立许可和进程回执。超时或中断先撤销许可；迟到的应用实例会在初始化 AppKit 前退出。已运行的实例只有在 PID、进程组、可执行文件路径和本次启动标识全部匹配时才会回收。LaunchServices 启动器返回零不能证明应用检查通过，运行器还要求有效的 `layouts.json` 或 `menu-check.json`。这些检查不启动已安装应用，不扩大通用命令权限。
 

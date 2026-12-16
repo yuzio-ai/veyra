@@ -13,6 +13,8 @@
 
 完整命令与隔离规则见[开发文档](development.zh-CN.md#codex-固定验证入口)。局部测试和 `--native-only` 各自保留独立范围，不能代替完整验证。`SKIP` 表示复用原成功证据。
 
+本轮[监控与历史读取精简验收](history/monitor-simplification-2026-12-16.md)记录了分组、缓存、增量读取及小样本波动的复测结果。
+
 ## 界面与截图
 
 - 从本次入口输出的 `build/local-verification/<run>/result.json` 确认范围与结果，再查看同目录的 `en/`、`zh/`、`layouts.json` 及原生交互 JSON。失败记录中的部分图片不能作为整轮通过证据。
