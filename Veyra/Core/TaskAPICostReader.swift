@@ -74,7 +74,7 @@ actor TaskAPICostReader {
     static let shared = TaskAPICostReader()
 
     private struct Cursor {
-        var identity: String
+        let identity: RolloutFile.Identity
         var offset: UInt64 = 0
         var modified: Date?
         var scanner = JSONLLineScanner()
@@ -87,18 +87,17 @@ actor TaskAPICostReader {
     private(set) var lastScannedByteCount = 0
     private(set) var lastOpenCount = 0
 
-    func estimate(url: URL, expected: TokenUsage? = nil) throws -> TaskAPICostEstimate {
+    func estimate(url: URL, expected: TokenUsage? = nil, pinned: Bool = false) throws -> TaskAPICostEstimate {
         lastReadByteCount = 0; lastScannedByteCount = 0; lastOpenCount = 0
         try Task.checkCancellation()
-        let attributes = try FileManager.default.attributesOfItem(atPath: url.path)
-        let identity = "\(attributes[.systemNumber] ?? 0):\(attributes[.systemFileNumber] ?? 0)"
-        let size = (attributes[.size] as? NSNumber)?.uint64Value ?? 0
-        let modified = attributes[.modificationDate] as? Date
-        var cursor = cursors[url].flatMap {
+        let source = try RolloutFile(url, pinned: pinned)
+        let size = source.size, identity = source.identity, modified = source.modified
+        let previous = cursors[url].flatMap {
             $0.identity == identity && size >= $0.offset && !(size == $0.offset && modified != $0.modified) ? $0 : nil
-        } ?? Cursor(identity: identity)
-        if size > cursor.offset {
-            let file = try FileHandle(forReadingFrom: url)
+        }
+        var cursor = previous ?? Cursor(identity: identity)
+        if previous == nil || size > cursor.offset {
+            let file = try source.open()
             defer { try? file.close() }
             lastOpenCount = 1
             try file.seek(toOffset: cursor.offset)

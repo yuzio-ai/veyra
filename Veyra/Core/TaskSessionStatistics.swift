@@ -95,7 +95,7 @@ actor TaskSessionStatisticsReader {
 
     private struct Key: Hashable { let url: URL; let threadID: String }
     private struct Cursor {
-        let identity: String
+        let identity: RolloutFile.Identity
         var offset: UInt64 = 0
         var modified: Date?
         var scanner = JSONLLineScanner()
@@ -108,19 +108,18 @@ actor TaskSessionStatisticsReader {
     private(set) var lastReadByteCount = 0
     private(set) var lastOpenCount = 0
 
-    func read(url: URL, threadID: String) throws -> TaskSessionStatistics {
+    func read(url: URL, threadID: String, pinned: Bool = false) throws -> TaskSessionStatistics {
         lastReadByteCount = 0; lastOpenCount = 0
         try Task.checkCancellation()
-        let attributes = try FileManager.default.attributesOfItem(atPath: url.path)
-        let identity = "\(attributes[.systemNumber] ?? 0):\(attributes[.systemFileNumber] ?? 0)"
-        let size = (attributes[.size] as? NSNumber)?.uint64Value ?? 0
-        let modified = attributes[.modificationDate] as? Date
+        let source = try RolloutFile(url, pinned: pinned)
+        let size = source.size, identity = source.identity, modified = source.modified
         let key = Key(url: url, threadID: threadID)
-        var cursor = cursors[key].flatMap {
+        let previous = cursors[key].flatMap {
             $0.identity == identity && size >= $0.offset && !(size == $0.offset && modified != $0.modified) ? $0 : nil
-        } ?? Cursor(identity: identity, ledger: TaskSessionLedger(threadID: threadID))
-        if size > cursor.offset {
-            let file = try FileHandle(forReadingFrom: url)
+        }
+        var cursor = previous ?? Cursor(identity: identity, ledger: TaskSessionLedger(threadID: threadID))
+        if previous == nil || size > cursor.offset {
+            let file = try source.open()
             defer { try? file.close() }
             lastOpenCount = 1
             try file.seek(toOffset: cursor.offset)

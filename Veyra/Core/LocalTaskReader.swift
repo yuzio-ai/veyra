@@ -152,7 +152,7 @@ enum TaskResolver {
                             agentPath: metadata.agentPath, agentNickname: metadata.agentNickname, agentRole: metadata.agentRole,
                             progress: metadata.parentID == nil ? nil : rollout.display.progress(for: boundary),
                             workingDirectory: metadata.workingDirectory, projectID: metadata.projectID,
-                            apiCostSource: .codex(URL(fileURLWithPath: metadata.rolloutPath)),
+                            apiCostSource: rollout.detailURL.map(TaskAPICostSource.codex) ?? .unreadable,
                             contextUsage: rollout.context.usage, rolloutModifiedAt: rollout.modifiedAt,
                             recordedOrigin: .resolve(originator: metadata.originator ?? rollout.originator, source: metadata.source))
     }
@@ -216,6 +216,7 @@ actor LocalTaskReader {
             }
             throw LocalTaskReadFailure.databaseMissing
         }
+        let scope = try RolloutFile.Scope(home: home)
         // Only the evidence collection leaves this actor. Both SQLite caches
         // remain confined here and finish reading before the first suspension.
         async let pendingEvidence = collectEvidence(home)
@@ -263,7 +264,7 @@ actor LocalTaskReader {
                 else {
                     rollout = try rollouts.read(URL(fileURLWithPath: thread.rolloutPath),
                                                 requireBoundary: boundaryPaths.contains(thread.rolloutPath),
-                                                readOriginator: metadata.originPaths.contains(thread.rolloutPath))
+                                                readOriginator: metadata.originPaths.contains(thread.rolloutPath), scope: scope)
                     metrics.rolloutBytes += rollouts.lastReadByteCount
                     metrics.rolloutOpens += rollouts.lastOpenCount
                     readPaths[thread.rolloutPath] = rollout
@@ -274,7 +275,7 @@ actor LocalTaskReader {
                 rollout = RolloutState()
                 if evidence.reliable && !hasProcess,
                    TaskResolver.isExpired(metadata: thread, rollout: rollout, storedTurn: stored, now: checkedAt),
-                   Self.hasCompressedReplacement(for: thread.rolloutPath, readError: error) {
+                   scope.hasCompressedReplacement(for: URL(fileURLWithPath: thread.rolloutPath), readError: error) {
                     // Codex can compress old logs without updating rollout_path or
                     // clearing inProgress. This expired task needs no live details.
                     continue
@@ -306,15 +307,6 @@ actor LocalTaskReader {
         return TaskReadResult(tasks: tasks, fetchedAt: checkedAt, warning: warning,
                               metrics: metrics,
                               ancestors: ancestors.values.sorted { $0.id < $1.id })
-    }
-
-    private static func hasCompressedReplacement(for path: String, readError: Error) -> Bool {
-        let error = readError as NSError
-        guard error.domain == NSCocoaErrorDomain,
-              error.code == NSFileNoSuchFileError || error.code == NSFileReadNoSuchFileError else { return false }
-        let url = URL(fileURLWithPath: path)
-        guard url.pathExtension == "jsonl" else { return false }
-        return (try? url.appendingPathExtension("zst").resourceValues(forKeys: [.isRegularFileKey]))?.isRegularFile == true
     }
 
     private static func readMetadata(_ db: SQLiteReader) throws -> ThreadMetadataSnapshot {

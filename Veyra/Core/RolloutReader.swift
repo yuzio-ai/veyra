@@ -1,4 +1,120 @@
+import Darwin
 import Foundation
+
+/// Use one physical file for the metadata, cursor and read. A published
+/// detail URL is already resolved and must not follow a subsequently added link.
+struct RolloutFile {
+    struct Identity: Equatable, Sendable {
+        let device: dev_t
+        let inode: ino_t
+
+        init(_ info: stat) {
+            device = info.st_dev
+            inode = info.st_ino
+        }
+    }
+
+    let url: URL
+    let size: UInt64
+    let identity: Identity
+    let modified: Date?
+
+    private static func withPath<T>(_ url: URL, _ body: (UnsafePointer<CChar>) throws -> T) throws -> T {
+        try url.withUnsafeFileSystemRepresentation { path in
+            guard let path else { throw CocoaError(.fileReadInvalidFileName) }
+            return try body(path)
+        }
+    }
+
+    private static func readError() -> CocoaError {
+        CocoaError(errno == ENOENT ? .fileReadNoSuchFile : .fileReadNoPermission)
+    }
+
+    static func physicalURL(_ url: URL) throws -> URL {
+        try withPath(url) { requested in
+            guard let path = realpath(requested, nil) else { throw readError() }
+            defer { free(path) }
+            return URL(fileURLWithFileSystemRepresentation: path, isDirectory: false, relativeTo: nil)
+        }
+    }
+
+    struct Scope {
+        private let root: String
+        private let spellings: Set<String>
+
+        init(home: URL) throws {
+            root = try RolloutFile.physicalURL(home).path
+            spellings = [home.path, root, home.resolvingSymlinksInPath().path]
+        }
+
+        func allows(_ requested: URL, target: URL) -> Bool {
+            let prefix = root == "/" ? "/" : root + "/"
+            guard target.path.hasPrefix(prefix), target.pathExtension == "jsonl" else { return false }
+            let relative = target.path.dropFirst(prefix.count)
+            if relative.hasPrefix("sessions/") || relative.hasPrefix("archived_sessions/") { return true }
+            // Legacy files are directly in the home, never in a nested backup
+            // or another home's session tree. Do not follow links to them.
+            guard !relative.contains("/") else { return false }
+            return spellings.contains { requested.path == ($0 == "/" ? "/" : $0 + "/") + relative }
+        }
+
+        func hasCompressedReplacement(for requested: URL, readError: Error) -> Bool {
+            let error = readError as NSError
+            guard error.domain == NSCocoaErrorDomain,
+                  error.code == NSFileNoSuchFileError || error.code == NSFileReadNoSuchFileError,
+                  requested.pathExtension == "jsonl",
+                  let parent = try? RolloutFile.physicalURL(requested.deletingLastPathComponent()) else { return false }
+            let name = requested.lastPathComponent
+            guard allows(requested, target: parent.appendingPathComponent(name, isDirectory: false)) else { return false }
+            // Pin the checked directory. Neither a dangling source link nor a
+            // linked archive is evidence of a successfully compressed session.
+            guard let directory = try? RolloutFile.withPath(parent, {
+                Darwin.open($0, O_RDONLY | O_DIRECTORY | O_CLOEXEC | O_NOFOLLOW_ANY)
+            }), directory >= 0 else { return false }
+            defer { Darwin.close(directory) }
+            var info = stat()
+            guard fstatat(directory, name, &info, AT_SYMLINK_NOFOLLOW) == -1, errno == ENOENT else { return false }
+            return fstatat(directory, name + ".zst", &info, AT_SYMLINK_NOFOLLOW) == 0
+                && (info.st_mode & S_IFMT) == S_IFREG
+        }
+    }
+
+    init(_ requested: URL, scope: Scope? = nil, pinned: Bool = false) throws {
+        url = try Self.physicalURL(requested)
+        if pinned && requested.path != url.path {
+            // macOS temporary directories may use the system /private aliases.
+            guard (requested.path.hasPrefix("/var/") || requested.path.hasPrefix("/tmp/")),
+                  url.path == "/private" + requested.path else { throw CocoaError(.fileReadNoPermission) }
+        }
+        if let scope, !scope.allows(requested, target: url) { throw CocoaError(.fileReadNoPermission) }
+        var info = stat()
+        try Self.withPath(url) { path in
+            guard Darwin.lstat(path, &info) == 0 else { throw Self.readError() }
+        }
+        guard (info.st_mode & S_IFMT) == S_IFREG, info.st_size >= 0 else {
+            throw CocoaError(.fileReadNoPermission)
+        }
+        size = UInt64(info.st_size)
+        identity = Identity(info)
+        modified = Date(timeIntervalSince1970: Double(info.st_mtimespec.tv_sec) + Double(info.st_mtimespec.tv_nsec) / 1e9)
+    }
+
+    func open() throws -> FileHandle {
+        let descriptor = try Self.withPath(url) { path in
+            let fd = Darwin.open(path, O_RDONLY | O_CLOEXEC | O_NOFOLLOW_ANY | O_NONBLOCK)
+            guard fd >= 0 else { throw Self.readError() }
+            return fd
+        }
+        let handle = FileHandle(fileDescriptor: descriptor, closeOnDealloc: true)
+        var info = stat()
+        guard fstat(descriptor, &info) == 0, (info.st_mode & S_IFMT) == S_IFREG,
+              Identity(info) == identity else {
+            try? handle.close()
+            throw CocoaError(.fileReadUnknown)
+        }
+        return handle
+    }
+}
 
 struct TurnBoundary: Equatable, Sendable {
     let turnID: String?
@@ -15,6 +131,7 @@ struct RolloutState: Sendable {
     var context = RolloutContext()
     var modifiedAt: Date?
     var originator: String?
+    var detailURL: URL?
 }
 
 /// Lifecycle/token data plus explicitly public progress; never reasoning or tool output.
@@ -79,7 +196,7 @@ struct RolloutReader {
     }
 
     private struct Cursor {
-        var identity: String
+        let identity: RolloutFile.Identity
         var offset: UInt64
         var modified: Date?
         var scanner: JSONLLineScanner
@@ -92,22 +209,22 @@ struct RolloutReader {
     private(set) var lastReadByteCount = 0
     private(set) var lastOpenCount = 0
 
-    mutating func read(_ url: URL, requireBoundary: Bool = true, readOriginator: Bool = false) throws -> RolloutState {
+    mutating func read(_ url: URL, requireBoundary: Bool = true, readOriginator: Bool = false,
+                       scope: RolloutFile.Scope? = nil) throws -> RolloutState {
         // Release Foundation's temporary file buffers between logs, even when
         // one polling task consumes many large records without suspending.
         try autoreleasepool {
-            try readSession(url, requireBoundary: requireBoundary, readOriginator: readOriginator)
+            try readSession(url, requireBoundary: requireBoundary, readOriginator: readOriginator, scope: scope)
         }
     }
 
-    private mutating func readSession(_ url: URL, requireBoundary: Bool, readOriginator: Bool) throws -> RolloutState {
+    private mutating func readSession(_ url: URL, requireBoundary: Bool, readOriginator: Bool,
+                                      scope: RolloutFile.Scope?) throws -> RolloutState {
         lastScannedByteCount = 0
         lastReadByteCount = 0
         lastOpenCount = 0
-        let attributes = try FileManager.default.attributesOfItem(atPath: url.path)
-        let size = (attributes[.size] as? NSNumber)?.uint64Value ?? 0
-        let identity = "\(attributes[.systemNumber] ?? 0):\(attributes[.systemFileNumber] ?? 0)"
-        let modified = attributes[.modificationDate] as? Date
+        let source = try RolloutFile(url, scope: scope)
+        let size = source.size, identity = source.identity, modified = source.modified
         let previous: Cursor? = cursors[url.path].flatMap { cursor in
             guard cursor.identity == identity, size >= cursor.offset,
                   !(size == cursor.offset && modified != cursor.modified) else { return nil }
@@ -120,7 +237,7 @@ struct RolloutReader {
                                       partialBytes: cursor.scanner.partialByteCount, offset: cursor.offset)
             }
             if size > cursor.offset || (readOriginator && cursor.header.needsRead(size: size)) {
-                let file = try FileHandle(forReadingFrom: url)
+                let file = try source.open()
                 lastOpenCount = 1
                 defer { try? file.close() }
                 try file.seek(toOffset: cursor.offset)
@@ -145,11 +262,12 @@ struct RolloutReader {
             }
             try Task.checkCancellation()
             cursor.modified = modified
+            cursor.state.detailURL = source.url
             cursor.state.modifiedAt = modified
             cursors[url.path] = cursor
             return cursor.state
         }
-        let file = try FileHandle(forReadingFrom: url)
+        let file = try source.open()
         lastOpenCount = 1
         defer { try? file.close() }
         var state = RolloutState(), partial = JSONLLineBuffer(), fragments = JSONLLineBuffer()
@@ -195,6 +313,7 @@ struct RolloutReader {
             try readHeader(file, size: size, header: &header, state: &state)
         }
         try Task.checkCancellation()
+        state.detailURL = source.url
         state.modifiedAt = modified
         cursors[url.path] = Cursor(identity: identity, offset: size, modified: modified,
                                    scanner: JSONLLineScanner(buffer: partial),

@@ -455,6 +455,177 @@ final class LocalTaskCacheTests: XCTestCase {
         XCTAssertTrue(parse(different.path).matches(threadID: "task", path: link.path))
     }
 
+    func testFileAliasReadsTargetBoundariesAndDetectsRetargetingWithoutMetadataChange() async throws {
+        let fixture = try SQLiteFixture()
+        try fixture.threads()
+        let files = FileManager.default
+        let root = fixture.home.appendingPathComponent("sessions")
+        try files.createDirectory(at: root, withIntermediateDirectories: true)
+        let first = root.appendingPathComponent("rollout-first.jsonl")
+        let next = root.appendingPathComponent("rollout-next.jsonl")
+        let alias = root.appendingPathComponent("rollout-alias.jsonl")
+        let start = #"{"type":"event_msg","payload":{"type":"task_started","turn_id":"one"}}"# + "\n"
+        let end = #"{"type":"event_msg","payload":{"type":"task_complete","turn_id":"one"}}"# + "\n"
+        try Data(start.utf8).write(to: first)
+        try Data((start + end).utf8).write(to: next)
+        try files.createSymbolicLink(at: alias, withDestinationURL: first)
+        try fixture.insert("task", path: alias)
+        let reader = LocalTaskReader { home in
+            let path = alias.resolvingSymlinksInPath().path
+            return ProcessEvidence.parse("p1\nccodex\nn\(path)\n", home: home)
+        }
+        let running = try await reader.fetch(home: fixture.home)
+        XCTAssertEqual(running.tasks.first?.activity, .running)
+        XCTAssertNil(running.warning)
+        try files.removeItem(at: alias)
+        try files.createSymbolicLink(at: alias, withDestinationURL: next)
+        let finished = try await reader.fetch(home: fixture.home)
+        XCTAssertTrue(finished.tasks.isEmpty)
+        XCTAssertNil(finished.warning)
+        XCTAssertEqual(finished.metrics.metadataQueries, 0)
+        XCTAssertEqual(finished.metrics.rolloutOpens, 1)
+    }
+
+    func testLockAndStoredTurnCannotReadEscapedSessionOrExposeItToDetails() async throws {
+        let home = try SQLiteFixture(), outside = try SQLiteFixture()
+        try home.threads()
+        let files = FileManager.default
+        let sessions = home.home.appendingPathComponent("sessions")
+        try files.createDirectory(at: sessions, withIntermediateDirectories: true)
+        let foreign = outside.home.appendingPathComponent("rollout-other.jsonl")
+        let log = """
+        {"type":"session_meta","payload":{"originator":"codex_vscode"}}
+        {"type":"turn_context","payload":{"model":"foreign"}}
+        {"type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"total_tokens":12345}}}}
+        {"type":"event_msg","payload":{"type":"task_started","turn_id":"other"}}
+
+        """
+        try Data(log.utf8).write(to: foreign)
+        let leaf = sessions.appendingPathComponent("rollout-leaf.jsonl")
+        let folder = sessions.appendingPathComponent("folder")
+        try files.createSymbolicLink(at: leaf, withDestinationURL: foreign)
+        try files.createSymbolicLink(at: folder, withDestinationURL: outside.home)
+        try home.insert("locked", path: leaf)
+        try home.insert("stored", path: folder.appendingPathComponent(foreign.lastPathComponent))
+        try home.insert("recent", path: leaf)
+        try unfinishedHistory(home)
+        try home.execute("INSERT INTO thread_turns VALUES('stored','one',1,'inProgress',1788400000,NULL)",
+                         database: "thread_history_1")
+        let reader = LocalTaskReader(now: { Date(timeIntervalSince1970: 1788400001) }) { _ in
+            ProcessEvidence(threadIDs: ["locked"])
+        }
+        let result = try await reader.fetch(home: home.home)
+        XCTAssertEqual(result.warning, .sessionUnreadable)
+        XCTAssertEqual(result.metrics.rolloutOpens, 0)
+        XCTAssertEqual(result.metrics.rolloutBytes, 0)
+        XCTAssertEqual(result.tasks.map(\.id), ["stored", "locked"])
+        for task in result.tasks {
+            XCTAssertEqual(task.activity, .unknown)
+            XCTAssertEqual(task.model, "test")
+            XCTAssertNil(task.tokens.total)
+            XCTAssertEqual(task.apiCostSource, .unreadable)
+            XCTAssertNil(task.rolloutModifiedAt)
+            XCTAssertEqual(task.recordedOrigin, .cli)
+        }
+    }
+
+    func testDirectBackupPathsAreNotEligibleForLegacySessionReads() async throws {
+        let fixture = try SQLiteFixture()
+        try fixture.threads()
+        let backup = fixture.home.appendingPathComponent("backup/sessions")
+        try FileManager.default.createDirectory(at: backup, withIntermediateDirectories: true)
+        let file = backup.appendingPathComponent("rollout-other.jsonl")
+        try Data((#"{"type":"turn_context","payload":{"model":"other"}}"# + "\n").utf8).write(to: file)
+        try fixture.insert("locked", path: file)
+        let reader = LocalTaskReader { _ in ProcessEvidence(threadIDs: ["locked"]) }
+        let result = try await reader.fetch(home: fixture.home)
+        XCTAssertEqual(result.metrics.rolloutOpens, 0)
+        XCTAssertEqual(result.warning, .sessionUnreadable)
+        XCTAssertEqual(result.tasks.first?.model, "test")
+        XCTAssertEqual(result.tasks.first?.apiCostSource, .unreadable)
+    }
+
+    func testUnreadableDetailsKeepRecordedUsageAndRecoverWithoutDatabaseWrite() async throws {
+        let fixture = try SQLiteFixture()
+        try fixture.threads()
+        let path = fixture.home.appendingPathComponent("legacy.jsonl")
+        try fixture.insert("locked", path: path)
+        try fixture.execute("ALTER TABLE threads ADD COLUMN tokens_used INTEGER; UPDATE threads SET tokens_used=123")
+        let reader = LocalTaskReader { _ in ProcessEvidence(threadIDs: ["locked"]) }
+        let missing = try await reader.fetch(home: fixture.home)
+        XCTAssertEqual(missing.warning, .sessionUnreadable)
+        XCTAssertEqual(missing.tasks.first?.tokens.total, 123)
+        XCTAssertEqual(missing.tasks.first?.apiCostSource, .unreadable)
+
+        _ = try fixture.log("legacy")
+        let restored = try await reader.fetch(home: fixture.home)
+        XCTAssertNil(restored.warning)
+        XCTAssertEqual(restored.metrics.metadataQueries, 0)
+        XCTAssertEqual(restored.tasks.first?.apiCostSource, .codex(try RolloutFile.physicalURL(path)))
+        try FileManager.default.removeItem(at: path)
+        let removed = try await reader.fetch(home: fixture.home)
+        XCTAssertEqual(removed.tasks.first?.apiCostSource, .unreadable)
+    }
+
+    func testDetailReadersUseApprovedTargetAcrossAppendAndRetargeting() async throws {
+        let fixture = try SQLiteFixture()
+        try fixture.threads()
+        let files = FileManager.default
+        let sessions = fixture.home.appendingPathComponent("sessions")
+        try files.createDirectory(at: sessions, withIntermediateDirectories: true)
+        let link = sessions.appendingPathComponent("rollout-alias.jsonl")
+        let first = sessions.appendingPathComponent("rollout-first.jsonl")
+        let second = sessions.appendingPathComponent("rollout-second.jsonl")
+        let header = """
+        {"type":"turn_context","payload":{"model":"gpt-6.1-sol"}}
+        {"type":"event_msg","payload":{"type":"task_started","turn_id":"one"}}
+
+        """
+        func events(_ count: Int) -> String {
+            """
+            {"type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":\(count * 1000000),"cached_input_tokens":0,"output_tokens":0}}}}
+            {"type":"event_msg","payload":{"type":"item_completed","thread_id":"task","turn_id":"one","started_at_ms":1000,"completed_at_ms":\(1000 + count * 200),"item":{"type":"CommandExecution","id":"tool","status":"completed"}}}
+
+            """
+        }
+        try Data((header + events(1)).utf8).write(to: first)
+        try Data((header + events(3)).utf8).write(to: second)
+        try files.createSymbolicLink(at: link, withDestinationURL: first)
+        try fixture.insert("task", path: link)
+        let reader = LocalTaskReader { _ in ProcessEvidence(threadIDs: ["task"]) }
+        let cost = TaskAPICostReader(), timing = TaskSessionStatisticsReader()
+        for count in 1...3 {
+            if count == 2 { try Data(events(2).utf8).appendTo(first) }
+            if count == 3 {
+                try files.removeItem(at: link)
+                try files.createSymbolicLink(at: link, withDestinationURL: second)
+            }
+            let result = try await reader.fetch(home: fixture.home)
+            let task = try XCTUnwrap(result.tasks.first)
+            guard case .codex(let target) = task.apiCostSource else { return XCTFail("Missing detail URL") }
+            XCTAssertEqual(target, try RolloutFile.physicalURL(count == 3 ? second : first))
+            let estimate = try await cost.estimate(url: target, expected: task.tokens, pinned: true)
+            let stats = try await timing.read(url: target, threadID: task.id, pinned: true)
+            XCTAssertEqual(estimate.total?.amountUSD, Decimal(count * 2))
+            XCTAssertEqual(stats.toolMilliseconds, Double(count * 200))
+            let aliasCost = try await cost.estimate(url: link, expected: task.tokens)
+            let aliasStats = try await timing.read(url: link, threadID: task.id)
+            XCTAssertEqual(aliasCost, estimate)
+            XCTAssertEqual(aliasStats, stats)
+        }
+        let approved = try RolloutFile.physicalURL(second)
+        try files.removeItem(at: second)
+        try files.createSymbolicLink(at: second, withDestinationURL: first)
+        do {
+            _ = try await cost.estimate(url: approved, pinned: true)
+            XCTFail("Previously approved path became a link")
+        } catch let error as CocoaError { XCTAssertEqual(error.code, .fileReadNoPermission) }
+        do {
+            _ = try await timing.read(url: approved, threadID: "task", pinned: true)
+            XCTFail("Previously approved path became a link")
+        } catch let error as CocoaError { XCTAssertEqual(error.code, .fileReadNoPermission) }
+    }
+
     func testSessionDirectoryLinkToBackupIsNotProcessEvidence() throws {
         let fixture = try SQLiteFixture()
         let backup = fixture.home.appendingPathComponent("backup")
@@ -594,6 +765,28 @@ final class LocalTaskCacheTests: XCTestCase {
             .write(to: path.appendingPathExtension("zst"))
         try FileManager.default.removeItem(at: path)
         return path
+    }
+
+    func testCompressedReplacementMustBeRegularAndWithinSessionScope() async throws {
+        let fixture = try SQLiteFixture(), outside = try SQLiteFixture()
+        try fixture.threads()
+        try unfinishedHistory(fixture)
+        let source = try unfinishedTask("old", fixture: fixture)
+        let files = FileManager.default
+        try files.removeItem(at: source)
+        let foreign = outside.home.appendingPathComponent("old.jsonl")
+        let foreignArchive = foreign.appendingPathExtension("zst")
+        try Data().write(to: foreignArchive)
+        try files.createSymbolicLink(at: source.appendingPathExtension("zst"), withDestinationURL: foreignArchive)
+        let sessions = fixture.home.appendingPathComponent("sessions")
+        try files.createSymbolicLink(at: sessions, withDestinationURL: outside.home)
+        let reader = LocalTaskReader(now: { Date(timeIntervalSince1970: 1788497200) }) { _ in ProcessEvidence() }
+        for url in [foreign, sessions.appendingPathComponent("old.jsonl"), source] {
+            try fixture.execute("UPDATE threads SET rollout_path='\(url.path)' WHERE id='old'")
+            let result = try await reader.fetch(home: fixture.home)
+            XCTAssertTrue(result.tasks.isEmpty)
+            XCTAssertEqual(result.warning, .sessionUnreadable)
+        }
     }
 
     func testExpiredCompressedRolloutSkipsWarningsOnCacheHits() async throws {

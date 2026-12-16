@@ -79,7 +79,7 @@ struct TaskSessionStatisticsView: View {
     let tokens: TokenUsage
     let fixture: TaskSessionStatistics?
     var readStatistics: @Sendable (URL, String) async throws -> TaskSessionStatistics = {
-        try await TaskSessionStatisticsReader.shared.read(url: $0, threadID: $1)
+        try await TaskSessionStatisticsReader.shared.read(url: $0, threadID: $1, pinned: true)
     }
     @Environment(\.monitorPanelActive) private var panelActive
     @State private var loaded: (request: StatisticsRequest, value: TaskSessionStatistics)?

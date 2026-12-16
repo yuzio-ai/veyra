@@ -14,7 +14,7 @@ private struct CostRequest: Equatable {
 struct TaskAPICostView: View {
     let task: TaskSnapshot
     var readEstimate: @Sendable (URL, TokenUsage) async throws -> TaskAPICostEstimate = {
-        try await TaskAPICostReader.shared.estimate(url: $0, expected: $1)
+        try await TaskAPICostReader.shared.estimate(url: $0, expected: $1, pinned: true)
     }
     @Environment(\.monitorPanelActive) private var panelActive
     @State private var loaded: (request: CostRequest, estimate: TaskAPICostEstimate)?

@@ -1,7 +1,39 @@
+import Darwin
 import XCTest
 import Foundation
 
 final class RolloutReaderTests: XCTestCase {
+    func testRejectsFIFOAndSessionLinkToLegacyRootFile() throws {
+        let legacy = try file("")
+        let home = legacy.deletingLastPathComponent()
+        let scope = try RolloutFile.Scope(home: home)
+        let sessions = home.appendingPathComponent("sessions")
+        try FileManager.default.createDirectory(at: sessions, withIntermediateDirectories: true)
+        let fifo = sessions.appendingPathComponent("pipe.jsonl")
+        XCTAssertEqual(mkfifo(fifo.path, 0o600), 0)
+        let link = sessions.appendingPathComponent("linked.jsonl")
+        try FileManager.default.createSymbolicLink(at: link, withDestinationURL: legacy)
+        XCTAssertNoThrow(try RolloutFile(legacy, scope: scope))
+        for url in [fifo, link] {
+            XCTAssertThrowsError(try RolloutFile(url, scope: scope)) { error in
+                XCTAssertEqual((error as? CocoaError)?.code, .fileReadNoPermission)
+            }
+        }
+    }
+
+    func testEmptyDetailsValidateDescriptorOncePerIdentity() async throws {
+        let url = try RolloutFile.physicalURL(file(""))
+        let costs = TaskAPICostReader(), timings = TaskSessionStatisticsReader()
+        for opens in [1, 0, 1] {
+            if opens == 1 { try Data().write(to: url, options: .atomic) }
+            _ = try await costs.estimate(url: url, pinned: true)
+            _ = try await timings.read(url: url, threadID: "fixture", pinned: true)
+            let costOpens = await costs.lastOpenCount, timingOpens = await timings.lastOpenCount
+            XCTAssertEqual(costOpens, opens)
+            XCTAssertEqual(timingOpens, opens)
+        }
+    }
+
     func testSharedFirstLineReadsOnlyNewBytesEvenForLateRequests() throws {
         for initiallyRequested in [false, true] {
             let prefix = #"{"type":"session_meta","payload":{"instructions":""# + String(repeating: "x", count: 600_000)
