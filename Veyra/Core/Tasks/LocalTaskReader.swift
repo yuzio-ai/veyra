@@ -196,32 +196,19 @@ actor LocalTaskReader {
             metadataCache.reset(); historyCache.reset()
         }
         var metrics = TaskReadMetrics()
-        do {
-            _ = try FileManager.default.contentsOfDirectory(at: home, includingPropertiesForKeys: nil)
-        } catch {
-            let failure = error as NSError
-            if failure.domain == NSCocoaErrorDomain,
-               [NSFileNoSuchFileError, NSFileReadNoSuchFileError].contains(failure.code) {
-                throw LocalTaskReadFailure.homeMissing
-            }
-            throw error
-        }
-        guard let stateURL = SQLiteReader.database(named: "state", in: home) else {
+        let databases: (state: URL, history: URL?)
+        do { databases = try SQLiteReader.databases(in: home) }
+        catch {
             metadataCache.reset()
-            // Only inspect the fallback directory when no usable database was
-            // discovered. An unrelated sqlite path must not block a root database.
-            let sqlite = home.appendingPathComponent("sqlite")
-            if FileManager.default.fileExists(atPath: sqlite.path) {
-                _ = try FileManager.default.contentsOfDirectory(at: sqlite, includingPropertiesForKeys: nil)
-            }
-            throw LocalTaskReadFailure.databaseMissing
+            historyCache.reset()
+            throw error
         }
         let scope = try RolloutFile.Scope(home: home)
         // Only the evidence collection leaves this actor. Both SQLite caches
         // remain confined here and finish reading before the first suspension.
         async let pendingEvidence = collectEvidence(home)
         metrics.processCollections = 1
-        let loaded = try metadataCache.load(url: stateURL, query: Self.readMetadata)
+        let loaded = try metadataCache.load(url: databases.state, query: Self.readMetadata)
         let metadata = loaded.value
         metrics.metadataQueries = loaded.queried ? 1 : 0
         if loaded.queried {
@@ -230,7 +217,7 @@ actor LocalTaskReader {
         }
         var turns: [String: TurnBoundary] = [:]
         var historyUnavailable = false
-        if let historyURL = SQLiteReader.database(named: "thread_history", in: home) {
+        if let historyURL = databases.history {
             do {
                 let loaded = try historyCache.load(url: historyURL, query: Self.readHistory)
                 turns = loaded.value
@@ -305,7 +292,7 @@ actor LocalTaskReader {
             : historyUnavailable ? .historyUnavailable
             : unreadable ? .sessionUnreadable : nil
         return TaskReadResult(tasks: tasks, fetchedAt: checkedAt, warning: warning,
-                              metrics: metrics,
+                              stateDatabase: databases.state, metrics: metrics,
                               ancestors: ancestors.values.sorted { $0.id < $1.id })
     }
 

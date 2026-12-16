@@ -209,6 +209,23 @@ final class LocalTaskCacheTests: XCTestCase {
         XCTAssertEqual(updated.tasks.first?.recordedOrigin, .t3, "Database origin takes precedence over the session header")
     }
 
+    func testDatabaseDiscoveryPrefersRootPerDatabaseAndRescansOnEachRefresh() throws {
+        let fixture = try SQLiteFixture()
+        let home = fixture.home, fallback = home.appendingPathComponent("sqlite")
+        try FileManager.default.createDirectory(at: fallback, withIntermediateDirectories: true)
+        for name in ["state_1.sqlite", "state_10.sqlite", "state_20.sqlite-wal", "state_invalid.sqlite"] {
+            try Data().write(to: home.appendingPathComponent(name))
+        }
+        for name in ["state_20.sqlite", "thread_history_3.sqlite", "thread_history_12.sqlite"] {
+            try Data().write(to: fallback.appendingPathComponent(name))
+        }
+        let first = try SQLiteReader.databases(in: home)
+        XCTAssertEqual(first.state.lastPathComponent, "state_10.sqlite")
+        XCTAssertEqual(first.history?.lastPathComponent, "thread_history_12.sqlite")
+        try Data().write(to: home.appendingPathComponent("thread_history_1.sqlite"))
+        XCTAssertEqual(try SQLiteReader.databases(in: home).history?.lastPathComponent, "thread_history_1.sqlite")
+    }
+
     func testCodexDatabaseInHomeIsReadableDespiteUnrelatedInvalidSQLitePath() async throws {
         let fixture = try SQLiteFixture()
         try fixture.threads()

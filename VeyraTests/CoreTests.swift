@@ -281,7 +281,7 @@ final class CoreTests: XCTestCase {
         let missing = folder.appendingPathComponent("missing.sqlite")
         XCTAssertThrowsError(try SQLiteReader(url: missing))
         XCTAssertFalse(FileManager.default.fileExists(atPath: missing.path))
-        XCTAssertEqual(SQLiteReader.database(named: "state", in: folder)?.resolvingSymlinksInPath(), url.resolvingSymlinksInPath())
+        XCTAssertEqual(try SQLiteReader.databases(in: folder).state.resolvingSymlinksInPath(), url.resolvingSymlinksInPath())
     }
 
     func testRPCHandshakeRepeatedReadsAndSidecarCleanup() async throws {

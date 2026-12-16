@@ -52,18 +52,44 @@ final class SQLiteReader {
         return value
     }
 
-    static func database(named prefix: String, in home: URL) -> URL? {
-        for folder in [home, home.appendingPathComponent("sqlite")] {
-            let urls = (try? FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)) ?? []
-            let matches = urls.compactMap { url -> (Int, URL)? in
-                let name = url.deletingPathExtension().lastPathComponent
-                guard url.pathExtension == "sqlite", name.hasPrefix(prefix + "_"),
-                      let version = Int(name.dropFirst(prefix.count + 1)) else { return nil }
-                return (version, url)
-            }
-            if let url = matches.max(by: { $0.0 < $1.0 })?.1 { return url }
+    /// One listing per directory per refresh. Root matches take precedence independently.
+    static func databases(in home: URL, requireReadableHome: Bool = true) throws -> (state: URL, history: URL?) {
+        let files = FileManager.default
+        let root: [URL]
+        do {
+            root = try files.contentsOfDirectory(at: home, includingPropertiesForKeys: nil)
+        } catch where !requireReadableHome {
+            // Project resolution can still use a readable sqlite subdirectory.
+            root = []
+        } catch let error as CocoaError where [.fileNoSuchFile, .fileReadNoSuchFile].contains(error.code) {
+            throw LocalTaskReadFailure.homeMissing
         }
-        return nil
+        var state = latest("state", in: root)
+        var history = latest("thread_history", in: root)
+        if state == nil || history == nil {
+            let folder = home.appendingPathComponent("sqlite")
+            if files.fileExists(atPath: folder.path) {
+                do {
+                    let fallback = try files.contentsOfDirectory(at: folder, includingPropertiesForKeys: nil)
+                    state = state ?? latest("state", in: fallback)
+                    history = history ?? latest("thread_history", in: fallback)
+                } catch where state != nil {
+                    // An unrelated fallback cannot block a valid root task database.
+                }
+            }
+        }
+        guard let state else { throw LocalTaskReadFailure.databaseMissing }
+        return (state, history)
+    }
+
+    private static func latest(_ prefix: String, in urls: [URL]) -> URL? {
+        let stem = prefix + "_"
+        return urls.compactMap { url -> (Int, URL)? in
+            let name = url.lastPathComponent
+            guard name.hasPrefix(stem), name.hasSuffix(".sqlite"),
+                  let version = Int(name.dropFirst(stem.count).dropLast(".sqlite".count)) else { return nil }
+            return (version, url)
+        }.max(by: { $0.0 < $1.0 })?.1
     }
 }
 

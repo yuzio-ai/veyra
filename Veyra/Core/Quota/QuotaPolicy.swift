@@ -42,11 +42,3 @@ struct QuotaCalibrationPolicy: Sendable {
         }
     }
 }
-
-struct TaskReadMetrics: Equatable, Sendable {
-    var metadataQueries = 0
-    var historyQueries = 0
-    var rolloutBytes = 0
-    var rolloutOpens = 0
-    var processCollections = 0
-}

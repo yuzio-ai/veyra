@@ -28,6 +28,21 @@ final class TaskProjectContextTests: XCTestCase {
             """)
     }
 
+    func testProjectLookupCanUseSQLiteSubdirectoryWithoutListingHome() throws {
+        let fixture = try SQLiteFixture()
+        let files = FileManager.default
+        let folder = fixture.home.appendingPathComponent("sqlite")
+        try files.createDirectory(at: folder, withIntermediateDirectories: true)
+        try fixture.execute("CREATE TABLE projects(id TEXT, name TEXT)", database: "sqlite/state_5")
+        try files.setAttributes([.posixPermissions: 0o100], ofItemAtPath: fixture.home.path)
+        defer { try? files.setAttributes([.posixPermissions: 0o700], ofItemAtPath: fixture.home.path) }
+        if files.isReadableFile(atPath: fixture.home.path) { throw XCTSkip("Host bypasses directory permissions") }
+        XCTAssertThrowsError(try SQLiteReader.databases(in: fixture.home))
+        let result = try SQLiteReader.databases(in: fixture.home, requireReadableHome: false)
+        XCTAssertEqual(result.state.resolvingSymlinksInPath(),
+                       folder.appendingPathComponent("state_5.sqlite").resolvingSymlinksInPath())
+    }
+
     func testLegacyPartialAndCompleteMigrationSelectsCatalogAndAssignments() throws {
         let fixture = try SQLiteFixture(); try database(fixture)
         let reader = TaskProjectContextReader()

@@ -92,7 +92,7 @@ final class TaskProjectContextReader {
     private var desktopReadFailed = false
     private(set) var desktopReads = 0
 
-    func read(home: URL) -> TaskProjectContext {
+    func read(home: URL, stateDatabase: URL? = nil) -> TaskProjectContext {
         if lastHome != home {
             databaseCache.reset(); desktopStamp = nil; desktop = DesktopProjectState()
             desktopReadFailed = false; lastHome = home
@@ -112,7 +112,7 @@ final class TaskProjectContextReader {
             desktopStamp = stamp
         }
         var databaseProjects: [TaskProject] = []
-        if let url = SQLiteReader.database(named: "state", in: home) {
+        if let url = stateDatabase ?? (try? SQLiteReader.databases(in: home, requireReadableHome: false).state) {
             databaseProjects = (try? databaseCache.load(url: url, query: Self.readProjects).value) ?? []
         } else { databaseCache.reset() }
         let migration = desktop.migration

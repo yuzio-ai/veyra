@@ -343,10 +343,19 @@ struct TaskSnapshot: Identifiable, Equatable, Sendable {
     var sourceDetail: String { recordedOrigin?.detail ?? source.label }
 }
 
+struct TaskReadMetrics: Equatable, Sendable {
+    var metadataQueries = 0
+    var historyQueries = 0
+    var rolloutBytes = 0
+    var rolloutOpens = 0
+    var processCollections = 0
+}
+
 struct TaskReadResult: Sendable {
     let tasks: [TaskSnapshot]
     let fetchedAt: Date
     let warning: TaskReadWarning?
+    var stateDatabase: URL?
     var metrics = TaskReadMetrics()
     var ancestors: [TaskReference] = []
 }
