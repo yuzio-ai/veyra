@@ -309,7 +309,6 @@ final class CoreTests: XCTestCase {
         let location = CodexLocation(home: home, executable: executable)
         let first = await client.fetch(location: location)
         let second = await client.fetch(location: location)
-        await client.shutdown()
         XCTAssertNil(first.error)
         XCTAssertEqual(first.snapshot?.menuWindow?.remainingPercent, 75)
         XCTAssertEqual(second.snapshot?.menuWindow?.remainingPercent, 75)
@@ -320,7 +319,8 @@ final class CoreTests: XCTestCase {
             .split(separator: "\n").map { try json(String($0)) }
         XCTAssertEqual(messages.first?["params"]["clientInfo"]["version"].string, "9.8.7-fixture")
         let requests = messages.map { $0["method"].string }
-        XCTAssertEqual(requests, ["initialize", "initialized", "account/read", "account/rateLimits/read", "account/read", "account/rateLimits/read"])
+        XCTAssertEqual(requests, ["initialize", "initialized", "account/read", "account/rateLimits/read",
+                                  "initialize", "initialized", "account/read", "account/rateLimits/read"])
     }
 
     func testQuotaRPCPreservesLargeFragmentedResponseByteOrder() async throws {
@@ -349,7 +349,6 @@ final class CoreTests: XCTestCase {
             XCTAssertEqual(result.account?.email?.count, 100000)
             XCTAssertEqual(result.snapshot?.menuWindow?.remainingPercent, 75)
         }
-        await client.shutdown()
     }
 
     func testRPCMissingExecutableAndTimeoutAreRecoverable() async throws {
@@ -363,7 +362,6 @@ final class CoreTests: XCTestCase {
         let slow = AppServerClient(requestTimeout: .milliseconds(100))
         let result = await slow.fetch(location: CodexLocation(home: home, executable: executable))
         XCTAssertEqual(result.error, .timeout)
-        await slow.shutdown()
     }
 
     func testExecutableCandidatesCoverDesktopUserLevelHomebrewAndPath() {

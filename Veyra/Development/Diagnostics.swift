@@ -466,7 +466,7 @@ enum Diagnostics {
         MonitorStore.shared.isPreview = true
         Task {
             let location = MonitorStore.shared.location
-            let client = AppServerClient(), reader = LocalTaskReader()
+            let reader = LocalTaskReader()
             let clock = ContinuousClock(), start = clock.now
             do {
                 let initial = try await reader.fetch(home: location.home)
@@ -475,7 +475,7 @@ enum Diagnostics {
                 let incremental = try await reader.fetch(home: location.home)
                 let secondDuration = secondStart.duration(to: clock.now)
                 let quota = network
-                    ? await client.fetch(location: location) : QuotaRefresh()
+                    ? await AppServerClient().fetch(location: location) : QuotaRefresh()
                 let result: [String: JSONValue] = [
                     "quotaError": quota.error.map { .string($0.message) } ?? .null,
                     "quotaErrorCode": quota.error.map { .string($0.rawValue) } ?? .null,
@@ -506,7 +506,6 @@ enum Diagnostics {
                 FileHandle.standardOutput.write(data)
                 FileHandle.standardOutput.write(Data("\n".utf8))
             } catch { print(L10n.text("Diagnostics failed: unable to complete local diagnostics.")) }
-            await client.shutdown()
             NSApp.terminate(nil)
         }
     }

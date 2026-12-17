@@ -70,7 +70,6 @@ final class AppServerClientTests: XCTestCase {
             XCTAssertEqual(recovered.snapshot?.menuWindow?.remainingPercent, 75)
             display.apply(recovered)
             XCTAssertNil(display.error)
-            await client.shutdown()
         }
     }
 
@@ -84,7 +83,6 @@ final class AppServerClientTests: XCTestCase {
         """#)
         let client = AppServerClient(requestTimeout: .seconds(5))
         let result = await client.fetch(location: location)
-        await client.shutdown()
         XCTAssertEqual(result.error, .rpcFailed)
         var display = QuotaDisplayState()
         display.apply(result)
@@ -107,7 +105,6 @@ final class AppServerClientTests: XCTestCase {
         XCTAssertEqual(missingHome.error, .missingHome)
         let missingExecutable = await client.fetch(location: CodexLocation(home: home, executable: nil))
         XCTAssertEqual(missingExecutable.error, .missingExecutable)
-        await client.shutdown()
     }
 
     func testStructuredRateLimitMetadataAndSidecarCleanupAfterSuccessOrFailure() async throws {
@@ -123,7 +120,6 @@ final class AppServerClientTests: XCTestCase {
             let location = try fakeCodex(home: home, onRequest: "printf '%s' \"$$\" > \"$CODEX_HOME/pid\"\n" + response)
             let client = AppServerClient(requestTimeout: .seconds(5))
             let result = await client.fetch(location: location)
-            await client.shutdown()
             XCTAssertTrue(result.didRequestQuota)
             XCTAssertEqual(result.error, failure ? .rateLimited : nil)
             XCTAssertEqual(result.failureDetails?.httpStatus, failure ? 429 : nil)
@@ -143,7 +139,6 @@ final class AppServerClientTests: XCTestCase {
             let client = AppServerClient(requestTimeout: .seconds(5))
             let result = await client.fetch(location: location)
             XCTAssertEqual(result.error, .protocolError)
-            await client.shutdown()
         }
     }
 
@@ -168,7 +163,6 @@ final class AppServerClientTests: XCTestCase {
             XCTAssertNotNil(display.snapshot)
             try Data().write(to: home.appendingPathComponent("auth-changed"))
             let result = await client.fetch(location: location)
-            await client.shutdown()
             XCTAssertEqual(result.error, failure)
             XCTAssertFalse(result.didRequestQuota)
             display.apply(result)

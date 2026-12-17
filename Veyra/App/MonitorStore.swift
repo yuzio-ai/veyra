@@ -92,10 +92,7 @@ final class MonitorStore {
         let reader = LocalTaskReader()
         self.readLocal = readLocal ?? { try await reader.fetch(home: $0) }
         self.fetchQuota = fetchQuota ?? { location in
-            let client = AppServerClient()
-            let result = await client.fetch(location: location)
-            await client.shutdown()
-            return result
+            await AppServerClient().fetch(location: location)
         }
         self.clock = clock; self.now = now; self.defaults = defaults
         homePath = defaults.string(forKey: "codexHome") ?? ""
