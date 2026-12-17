@@ -55,14 +55,9 @@
 - 徽标单行显示，长名称截断，悬停提示保留完整显示名称。
 - `QuotaPolicyTests` 覆盖 28 个已观察值、未来未知值、空值、规范化和原始身份保留。
 
-菜单预览场景为 `plan-prolite`、`plan-business`、`plan-enterprise`、`plan-unknown`。
-各场景包含溢出任务列表，可手动检查滚动。自动交互检查使用 `verify_local.py previews menu --native-only`，由固定入口创建键盘宿主。`--render-previews` 会渲染浅色、深色和两种增加对比度布局。真实菜单材质检查另需使用 `--preview-menu`，
-搭配 `--preview-appearance` 和 `--preview-reduce-transparency`，参见开发文档。
-
 后续更新映射时，应重新核对官方客户端的明确显示表，同时更新此文档和回归用例。
 
 ### 验证
 
 - 映射由 `QuotaPolicyTests` 覆盖；当前测试数量以 `./scripts/test.sh` 当次输出为准。
-- 四种套餐徽标场景覆盖浅色、深色、增加对比度和减少透明度，含长名称截断与刷新控件位置。
-- 布局位图不包含完整的系统窗口合成，真实玻璃材质仍需在真实菜单中人工目视确认。
+- 实际菜单显示需在真实菜单栏应用中按浅色、深色、增加对比度和减少透明度环境人工目视确认（含长名称截断与刷新控件位置）。
