@@ -28,7 +28,7 @@ Click the Veyra menu bar icon or press **⌃⌥V** to toggle the panel. Press Es
 
 Veyra uses project assignments recorded by Codex. When an assignment is missing, it tries to match the project’s primary directory or a Git worktree. Hover over a project heading to see its directory or a task title to see the full title and path when available.
 
-A top-level task shows its recorded origin as Codex Desktop, Codex CLI, Codex IDE, ChatGPT Work, or T3 Code, falling back to Codex. If you continue a session in another client, the label may differ from the current client. Subagents appear indented with their nickname or a subagent label.
+A top-level task shows its recorded origin as Codex Desktop, Codex CLI, Codex IDE, or ChatGPT Work. Unrecognized origins appear as Codex. If you continue a session in another client, the label may differ from the current client. Subagents appear indented with their nickname or a subagent label.
 
 Only subagents show previews. Veyra shows up to two lines of the current turn’s latest public progress message. If there’s no message, it shows the latest tool action when available. Hover over the preview to read the message (up to 2,000 characters) or the action label.
 

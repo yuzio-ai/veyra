@@ -206,7 +206,12 @@ final class LocalTaskCacheTests: XCTestCase {
         XCTAssertEqual(cached.metrics.rolloutOpens, 0)
         try fixture.execute("ALTER TABLE threads ADD COLUMN originator TEXT; UPDATE threads SET originator='T3 Code' WHERE id='task'")
         let updated = try await reader.fetch(home: fixture.home)
-        XCTAssertEqual(updated.tasks.first?.recordedOrigin, .t3, "Database origin takes precedence over the session header")
+        let task = try XCTUnwrap(updated.tasks.first)
+        XCTAssertEqual(task.recordedOrigin, .unknown, "An unrecognized database origin still takes precedence over the session header")
+        XCTAssertEqual(task.sourceLabel, "Codex")
+        XCTAssertEqual(task.sourceDetail, TaskOrigin.unknown.detail)
+        XCTAssertEqual(task.activity, .running)
+        XCTAssertEqual(task.source, first.tasks.first?.source)
     }
 
     func testDatabaseDiscoveryPrefersRootPerDatabaseAndRescansOnEachRefresh() throws {

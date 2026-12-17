@@ -110,8 +110,8 @@ final class RolloutReaderTests: XCTestCase {
         XCTAssertEqual(reader.lastOpenCount, 0)
         try append("\",\"originator\":\"codex_vscode\"}}\n", to: url)
         XCTAssertEqual(try reader.read(url, readOriginator: true).originator, "codex_vscode")
-        try #"{"type":"session_meta","payload":{"originator":"T3 Code"}}"#.appending("\n").write(to: url, atomically: true, encoding: .utf8)
-        XCTAssertEqual(try reader.read(url, readOriginator: true).originator, "T3 Code")
+        try #"{"type":"session_meta","payload":{"originator":"Codex Desktop"}}"#.appending("\n").write(to: url, atomically: true, encoding: .utf8)
+        XCTAssertEqual(try reader.read(url, readOriginator: true).originator, "Codex Desktop")
     }
 
     private let start = #"{"type":"event_msg","payload":{"type":"task_started","turn_id":"turn"}}"# + "\n"

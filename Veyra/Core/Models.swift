@@ -275,7 +275,7 @@ enum TaskSource: Sendable {
 
 /// Recorded session identity is separate from the source used for project assignment.
 enum TaskOrigin: Equatable, Sendable {
-    case desktop, cli, exec, ide, work, t3, unknown
+    case desktop, cli, exec, ide, work, unknown
 
     static func resolve(originator: String?, source: String) -> TaskOrigin {
         if let originator = TaskText.nonempty(originator) {
@@ -285,7 +285,6 @@ enum TaskOrigin: Equatable, Sendable {
             case "codex_exec": return .exec
             case "codex_vscode": return .ide
             case "codex_work_desktop": return .work
-            case "T3 Code": return .t3
             default: return .unknown
             }
         }
@@ -302,7 +301,6 @@ enum TaskOrigin: Equatable, Sendable {
         case .cli, .exec: "Codex CLI"
         case .ide: "Codex IDE"
         case .work: "ChatGPT Work"
-        case .t3: "T3 Code"
         case .unknown: "Codex"
         }
     }

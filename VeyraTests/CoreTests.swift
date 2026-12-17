@@ -203,7 +203,7 @@ final class CoreTests: XCTestCase {
     func testRecordedOriginClassificationAndConservativeFallback() {
         let cases: [(String?, String, TaskOrigin)] = [
             ("Codex Desktop", "vscode", .desktop), ("codex_work_desktop", "vscode", .work),
-            ("codex_vscode", "vscode", .ide), ("T3 Code", "vscode", .t3),
+            ("codex_vscode", "vscode", .ide), ("unrecognized", "vscode", .unknown),
             ("codex-tui", "vscode", .cli), ("codex_cli_rs", "cli", .cli),
             ("codex_exec", "exec", .exec), (nil, "cli", .cli), (nil, "exec", .exec),
             (nil, "vscode", .unknown), ("unrecognized", "cli", .unknown)
@@ -214,7 +214,6 @@ final class CoreTests: XCTestCase {
         XCTAssertEqual(TaskOrigin.desktop.label, "Codex Desktop")
         XCTAssertEqual(TaskOrigin.ide.label, "Codex IDE")
         XCTAssertEqual(TaskOrigin.work.label, "ChatGPT Work")
-        XCTAssertEqual(TaskOrigin.t3.label, "T3 Code")
         XCTAssertEqual(TaskOrigin.exec.label, "Codex CLI")
         XCTAssertEqual(TaskOrigin.unknown.label, "Codex")
     }

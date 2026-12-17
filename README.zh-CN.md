@@ -28,7 +28,7 @@ Veyra 支持 macOS 14 及以上版本的 Apple Silicon 和 Intel Mac。任务监
 
 Veyra 优先使用 Codex 记录的项目归属。缺少明确归属时，会尝试根据项目主目录或 Git 工作树匹配。悬停项目标题可查看目录，悬停任务标题可查看完整标题和可用路径。
 
-主任务的来源标签按会话记录显示 Codex Desktop、Codex CLI、Codex IDE、ChatGPT Work 或 T3 Code，无法识别时显示 Codex。跨客户端继续任务后，标签可能与当前客户端不同。子代理缩进显示，并标注昵称或“子代理”。
+主任务的来源标签按会话记录显示 Codex Desktop、Codex CLI、Codex IDE 或 ChatGPT Work，无法识别时显示 Codex。跨客户端继续任务后，标签可能与当前客户端不同。子代理缩进显示，并标注昵称或“子代理”。
 
 只有子代理会显示预览，最多两行。Veyra 优先显示本轮公开的“最近进展”，没有进展消息时显示可用的“最近操作”。悬停可查看进展原文（最多 2,000 个字符）或操作名称。
 
