@@ -23,14 +23,12 @@ final class RolloutReaderTests: XCTestCase {
 
     func testEmptyDetailsValidateDescriptorOncePerIdentity() async throws {
         let url = try RolloutFile.physicalURL(file(""))
-        let costs = TaskAPICostReader(), timings = TaskSessionStatisticsReader()
+        let details = TaskDetailReader()
         for opens in [1, 0, 1] {
             if opens == 1 { try Data().write(to: url, options: .atomic) }
-            _ = try await costs.estimate(url: url, pinned: true)
-            _ = try await timings.read(url: url, threadID: "fixture", pinned: true)
-            let costOpens = await costs.lastOpenCount, timingOpens = await timings.lastOpenCount
-            XCTAssertEqual(costOpens, opens)
-            XCTAssertEqual(timingOpens, opens)
+            _ = try await details.read(url: url, threadID: "fixture", pinned: true)
+            let actualOpens = await details.lastOpenCount
+            XCTAssertEqual(actualOpens, opens)
         }
     }
 

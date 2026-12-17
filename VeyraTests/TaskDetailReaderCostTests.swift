@@ -1,7 +1,7 @@
 import Foundation
 import XCTest
 
-final class TaskAPICostReaderTests: XCTestCase {
+final class TaskDetailReaderCostTests: XCTestCase {
     private func model(_ name: String) -> String {
         #"{"type":"turn_context","payload":{"model":"\#(name)"}}"# + "\n"
     }
@@ -31,16 +31,20 @@ final class TaskAPICostReaderTests: XCTestCase {
         return ledger.result(expected: nil)
     }
 
+    private static func estimate(_ reader: TaskDetailReader, url: URL, expected: TokenUsage? = nil) async throws -> TaskAPICostEstimate {
+        try await reader.read(url: url, expectedTokens: expected).cost
+    }
+
     func testLargeUsageCompletedAcrossPollsMatchesColdLedger() async throws {
         let padding = String(repeating: "a", count: 550_000)
         let text = model("gpt-6.1-sol") + "{\"padding\":\"" + padding
         let url = try file(text)
-        let reader = TaskAPICostReader()
-        _ = try await reader.estimate(url: url)
+        let reader = TaskDetailReader()
+        _ = try await Self.estimate(reader, url: url)
         let suffix = padding + "\"," + usage(1_000_000, 0, 0).dropFirst()
         try append(suffix, to: url)
-        let result = try await reader.estimate(url: url)
-        let cold = try await TaskAPICostReader().estimate(url: url)
+        let result = try await Self.estimate(reader, url: url)
+        let cold = try await Self.estimate(TaskDetailReader(), url: url)
         let bytes = await reader.lastReadByteCount
         XCTAssertEqual(bytes, suffix.utf8.count)
         XCTAssertEqual(result, cold)
@@ -118,18 +122,18 @@ final class TaskAPICostReaderTests: XCTestCase {
 
     func testUnchangedFilesNeedNoOpenAndIncrementalResultsMatchColdScan() async throws {
         let initial = model("gpt-6.1-sol") + usage(1_000_000, 0, 0)
-        let url = try file(initial), reader = TaskAPICostReader()
-        let first = try await reader.estimate(url: url)
+        let url = try file(initial), reader = TaskDetailReader()
+        let first = try await Self.estimate(reader, url: url)
         XCTAssertEqual(first.total?.amountUSD, 2)
-        _ = try await reader.estimate(url: url)
+        _ = try await Self.estimate(reader, url: url)
         let bytes = await reader.lastReadByteCount, opens = await reader.lastOpenCount
         XCTAssertEqual(bytes, 0); XCTAssertEqual(opens, 0)
         let extra = model("gpt-6.1-terra") + usage(2_000_000, 0, 0)
         try append(extra, to: url)
-        let updated = try await reader.estimate(url: url)
+        let updated = try await Self.estimate(reader, url: url)
         let addedBytes = await reader.lastReadByteCount
         XCTAssertEqual(addedBytes, extra.utf8.count)
-        let cold = try await TaskAPICostReader().estimate(url: url)
+        let cold = try await Self.estimate(TaskDetailReader(), url: url)
         XCTAssertEqual(updated, cold)
         XCTAssertEqual(updated.total?.amountUSD, 3)
     }
@@ -138,11 +142,11 @@ final class TaskAPICostReaderTests: XCTestCase {
         let filler = #"{"type":"response_item","payload":{"text":""# + String(repeating: "中", count: 100_000) + #""}}"# + "\n"
         let partial = usage(2_000_000, 0, 0)
         let url = try file(model("gpt-6.1-sol") + filler + usage(1_000_000, 0, 0) + partial.dropLast())
-        let reader = TaskAPICostReader()
-        let first = try await reader.estimate(url: url)
+        let reader = TaskDetailReader()
+        let first = try await Self.estimate(reader, url: url)
         XCTAssertEqual(first.total?.amountUSD, 2)
         try append("\n", to: url)
-        let updated = try await reader.estimate(url: url)
+        let updated = try await Self.estimate(reader, url: url)
         let added = await reader.lastReadByteCount
         XCTAssertEqual(updated.total?.amountUSD, 4)
         XCTAssertEqual(added, 1)
@@ -151,30 +155,30 @@ final class TaskAPICostReaderTests: XCTestCase {
     func testLongUnfinishedLineScansOnlyNewBytesAcrossChunksAndReads() async throws {
         let initial = model("gpt-6.1-sol") + usage(1_000_000, 0, 0)
             + #"{"type":"response_item","payload":{"text":""# + String(repeating: "中", count: 1_000_000)
-        let url = try file(initial), reader = TaskAPICostReader()
-        let first = try await reader.estimate(url: url)
+        let url = try file(initial), reader = TaskDetailReader()
+        let first = try await Self.estimate(reader, url: url)
         let initialScanned = await reader.lastReadByteCount
         XCTAssertEqual(first.total?.amountUSD, 2)
         XCTAssertEqual(initialScanned, initial.utf8.count)
 
         let continuation = String(repeating: "a", count: 1_000_000)
         try append(continuation, to: url)
-        let pending = try await reader.estimate(url: url)
+        let pending = try await Self.estimate(reader, url: url)
         let continuedScanned = await reader.lastReadByteCount
         XCTAssertEqual(pending, first)
         XCTAssertEqual(continuedScanned, continuation.utf8.count)
 
         let completion = #""}}"# + "\n\n" + model("gpt-6.1-terra") + usage(2_000_000, 0, 0)
         try append(completion, to: url)
-        let completed = try await reader.estimate(url: url)
+        let completed = try await Self.estimate(reader, url: url)
         let completionScanned = await reader.lastReadByteCount
         XCTAssertEqual(completed.total?.amountUSD, 3)
         XCTAssertTrue(completed.issues.isEmpty)
         XCTAssertEqual(completionScanned, completion.utf8.count)
-        let cold = try await TaskAPICostReader().estimate(url: url)
+        let cold = try await Self.estimate(TaskDetailReader(), url: url)
         XCTAssertEqual(completed, cold)
 
-        _ = try await reader.estimate(url: url)
+        _ = try await Self.estimate(reader, url: url)
         let unchangedScanned = await reader.lastReadByteCount
         XCTAssertEqual(unchangedScanned, 0)
     }
@@ -185,8 +189,8 @@ final class TaskAPICostReaderTests: XCTestCase {
         let suffix = #""}}"# + "\n"
         let context = prefix + String(repeating: "x", count: chunkSize * 4 - prefix.utf8.count - suffix.utf8.count) + suffix
         let text = context + usage(1_000_000, 0, 0) + usage(1_000_000, 0, 0)
-        let url = try file(text), reader = TaskAPICostReader()
-        let result = try await reader.estimate(url: url)
+        let url = try file(text), reader = TaskDetailReader()
+        let result = try await Self.estimate(reader, url: url)
         let scanned = await reader.lastReadByteCount
         XCTAssertEqual(result.total?.amountUSD, 2)
         XCTAssertEqual(result.lines.count, 1)
@@ -197,37 +201,37 @@ final class TaskAPICostReaderTests: XCTestCase {
     func testAtomicReplacementSameSizeRewriteAndTruncationClearCachedHistory() async throws {
         let initial = model("gpt-6.1-sol") + usage(1_000_000, 0, 0)
         let replacement = model("gpt-6.1-sol") + usage(2_000_000, 0, 0)
-        let url = try file(initial), reader = TaskAPICostReader()
-        _ = try await reader.estimate(url: url)
+        let url = try file(initial), reader = TaskDetailReader()
+        _ = try await Self.estimate(reader, url: url)
         try Data(replacement.utf8).write(to: url, options: .atomic)
-        let replaced = try await reader.estimate(url: url)
+        let replaced = try await Self.estimate(reader, url: url)
         XCTAssertEqual(replaced.total?.amountUSD, 4)
         try Data(initial.utf8).write(to: url)
         try FileManager.default.setAttributes([.modificationDate: Date(timeIntervalSince1970: 1)], ofItemAtPath: url.path)
-        let rewritten = try await reader.estimate(url: url)
+        let rewritten = try await Self.estimate(reader, url: url)
         XCTAssertEqual(rewritten.total?.amountUSD, 2)
         try Data().write(to: url)
-        let empty = try await reader.estimate(url: url)
+        let empty = try await Self.estimate(reader, url: url)
         XCTAssertNil(empty.total)
         XCTAssertEqual(empty.issues, [.missingUsage])
     }
 
     func testOldSnapshotCannotReceiveCostsFromNewUsage() async throws {
         let url = try file(model("gpt-6.1-sol") + usage(2_000_000, 0, 0))
-        let reader = TaskAPICostReader()
-        let stale = try await reader.estimate(url: url, expected: TokenUsage(input: 1_000_000, output: 0, cachedInput: 0, total: 1_000_000))
+        let reader = TaskDetailReader()
+        let stale = try await Self.estimate(reader, url: url, expected: TokenUsage(input: 1_000_000, output: 0, cachedInput: 0, total: 1_000_000))
         XCTAssertNil(stale.total)
         XCTAssertEqual(stale.issues, [.outOfDate])
-        let current = try await reader.estimate(url: url, expected: TokenUsage(input: 2_000_000, output: 0, cachedInput: 0, total: 2_000_000))
+        let current = try await Self.estimate(reader, url: url, expected: TokenUsage(input: 2_000_000, output: 0, cachedInput: 0, total: 2_000_000))
         XCTAssertEqual(current.total?.amountUSD, 4)
     }
 
     func testFilesAndParentChildHistoriesStayIndependent() async throws {
         let parent = try file(model("gpt-6.1-sol") + usage(1_000_000, 0, 0))
         let child = try file(model("gpt-6.1-terra") + usage(1_000_000, 0, 0))
-        let reader = TaskAPICostReader()
-        async let parentResult = reader.estimate(url: parent)
-        async let childResult = reader.estimate(url: child)
+        let reader = TaskDetailReader()
+        async let parentResult = Self.estimate(reader, url: parent)
+        async let childResult = Self.estimate(reader, url: child)
         let results = try await (parentResult, childResult)
         XCTAssertEqual(results.0.total?.amountUSD, 2)
         XCTAssertEqual(results.1.total?.amountUSD, 1)
@@ -235,14 +239,14 @@ final class TaskAPICostReaderTests: XCTestCase {
 
     func testCancelledReadDoesNotPublishOrCachePartialCosts() async throws {
         let url = try file(model("gpt-6.1-sol") + usage(1_000_000, 0, 0))
-        let reader = TaskAPICostReader()
+        let reader = TaskDetailReader()
         let request = Task {
             withUnsafeCurrentTask { $0?.cancel() }
-            return try await reader.estimate(url: url)
+            return try await Self.estimate(reader, url: url)
         }
         do { _ = try await request.value; XCTFail("Expected cancellation") }
         catch is CancellationError { }
-        let result = try await reader.estimate(url: url)
+        let result = try await Self.estimate(reader, url: url)
         XCTAssertEqual(result.total?.amountUSD, 2)
         let bytes = await reader.lastReadByteCount
         XCTAssertEqual(bytes, try Data(contentsOf: url).count)

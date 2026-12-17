@@ -62,85 +62,96 @@ struct TaskContextUsageView: View {
     }
 }
 
-/// Cost and timing share display rules, but invalidate and complete independently.
-struct TaskHistoryField<Value: Sendable, Content: View>: View {
+/// Cost and timing share one rollout scan and invalidate together on disclosure.
+private struct TaskHistoryDetailsSection: View {
     private struct Request: Equatable {
         let taskID: String
         let source: TaskHistorySource?
         let tokens: TokenUsage
         let model: String?
-        let revision: Date
+        let updatedAt: Date
+        let rolloutModifiedAt: Date?
         let active: Bool
-        let supplied: Bool
 
         func matchesSource(_ other: Request) -> Bool {
-            taskID == other.taskID && source == other.source && supplied == other.supplied
+            taskID == other.taskID && source == other.source
         }
     }
 
+    private static let unreadable = TaskHistoryDetails(
+        cost: TaskAPICostEstimate(issues: [.historyUnreadable]),
+        statistics: TaskSessionStatistics(historyUnreadable: true)
+    )
+
     let task: TaskSnapshot
-    let revision: Date
-    var model: String?
-    let supplied: Value?
-    let unreadable: Value
-    let read: (URL) async throws -> Value
-    let content: (Value?, Value?, Bool) -> Content
     @Environment(\.monitorPanelActive) private var active
-    @State private var loaded: (request: Request, value: Value)?
+    @State private var loaded: (request: Request, value: TaskHistoryDetails)?
 
     var body: some View {
         let request = Request(taskID: task.id, source: task.historySource, tokens: task.tokens,
-                              model: model, revision: revision, active: active, supplied: supplied != nil)
+                              model: task.model, updatedAt: task.updatedAt,
+                              rolloutModifiedAt: task.rolloutModifiedAt, active: active)
+        let missingUsageCost = request.source == nil ? TaskAPICostEstimate(issues: [.missingUsage]) : nil
         let previous = loaded.flatMap { request.matchesSource($0.request) ? $0.value : nil }
-        let value = supplied ?? (request.source == .unreadable ? unreadable :
-            (loaded?.request == request ? loaded?.value : nil))
-        // Only the explanation may keep a prior revision while refreshing.
-        return content(value, value ?? previous, value == nil && previous != nil)
-            .task(id: request) {
-                guard !request.supplied, case .codex(let url) = request.source else { loaded = nil; return }
-                if let old = loaded?.request, !request.matchesSource(old) { loaded = nil }
-                guard request.active else { return }
-                let result: Value
-                do { result = try await read(url) }
-                catch is CancellationError { return }
-                catch { result = unreadable }
-                guard !Task.isCancelled else { return }
-                loaded = (request, result)
+        let details: TaskHistoryDetails? = switch request.source {
+        case .codex: loaded?.request == request ? loaded?.value : nil
+        case .unreadable: Self.unreadable
+        case nil: nil
+        }
+        let displayed = details ?? previous
+        let updating = request.source != nil && details == nil && previous != nil
+
+        Group {
+            TaskAPICostView(taskID: task.id,
+                            estimate: missingUsageCost ?? details?.cost,
+                            displayedEstimate: missingUsageCost ?? displayed?.cost,
+                            isUpdating: updating)
+            TaskSessionStatisticsView(taskID: task.id,
+                                      statistics: details?.statistics,
+                                      displayedStatistics: displayed?.statistics,
+                                      isUpdating: updating)
+        }
+        .task(id: request) {
+            guard case .codex(let url) = request.source else { loaded = nil; return }
+            if let old = loaded?.request, !request.matchesSource(old) { loaded = nil }
+            guard request.active else { return }
+            let result: TaskHistoryDetails
+            do {
+                result = try await TaskDetailReader.shared.read(
+                    url: url, threadID: task.id, expectedTokens: task.tokens, pinned: true
+                )
             }
+            catch is CancellationError { return }
+            catch { result = Self.unreadable }
+            guard !Task.isCancelled else { return }
+            loaded = (request, result)
+        }
     }
 }
 
 struct TaskSessionStatisticsView: View {
-    let task: TaskSnapshot
-    var readStatistics: @Sendable (URL, String) async throws -> TaskSessionStatistics = {
-        try await TaskSessionStatisticsReader.shared.read(url: $0, threadID: $1, pinned: true)
-    }
+    let taskID: String
+    let statistics: TaskSessionStatistics?
+    let displayedStatistics: TaskSessionStatistics?
+    let isUpdating: Bool
 
     var body: some View {
-        TaskHistoryField(task: task, revision: task.rolloutModifiedAt ?? task.updatedAt,
-                         supplied: task.sessionStatistics, unreadable: TaskSessionStatistics(historyUnreadable: true),
-                         read: { try await readStatistics($0, task.id) }, content: lines)
-    }
-
-    private func lines(_ statistics: TaskSessionStatistics?, _ explanationStatistics: TaskSessionStatistics?,
-                       _ explanationUpdating: Bool) -> some View {
-        let taskID = task.id
-        return VStack(alignment: .leading, spacing: 6) {
+        VStack(alignment: .leading, spacing: 6) {
             TaskUsageSectionTitle(title: "Session statistics", symbol: "stopwatch")
             TaskStatisticLine(label: L10n.text("Tool call time (cumulative)"),
                 value: TaskSessionText.duration(statistics?.toolMilliseconds),
                 infoIdentifier: "monitor.info.tool-time.\(taskID)",
                 info: TaskInfoContent(title: L10n.text("Tool call time (cumulative)"),
                     paragraphs: [L10n.text("Completed recorded items only. Parallel tool time is counted once.")],
-                    isUpdating: explanationUpdating))
+                    isUpdating: isUpdating))
             TaskStatisticLine(label: L10n.text("First token latency (average)"),
                 value: TaskSessionText.duration(statistics?.meanTTFTMilliseconds),
                 suffix: statistics.map { TaskSessionText.basedOn($0.ttftSampleCount) },
                 infoIdentifier: "monitor.info.first-token.\(taskID)",
                 info: TaskInfoContent(title: L10n.text("First token latency (average)"),
                     paragraphs: [L10n.text("Average wait from the start of a turn until the model produces its first token. Only successfully completed turns with valid timing records are included."),
-                        explanationStatistics.map { TaskSessionText.basedOn($0.ttftSampleCount) } ?? L10n.text("Timing samples unavailable")],
-                    isUpdating: explanationUpdating))
+                        displayedStatistics.map { TaskSessionText.basedOn($0.ttftSampleCount) } ?? L10n.text("Timing samples unavailable")],
+                    isUpdating: isUpdating))
             if statistics?.historyUnreadable == true {
                 Text("Some timing records are unreadable.").font(.system(size: 10)).foregroundStyle(.secondary)
             }
@@ -296,8 +307,7 @@ struct TaskTokenDetails: View {
                 TaskTokenDetailLine(label: "Uncached input", value: tokens.uncachedInput)
                 TaskOutputDetailLine(tokens: tokens)
             }
-            TaskAPICostView(task: task)
-            TaskSessionStatisticsView(task: task)
+            TaskHistoryDetailsSection(task: task)
         }
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("monitor.token-details.\(task.id)")

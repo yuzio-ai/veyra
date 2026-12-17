@@ -31,29 +31,56 @@ final class TaskSessionStatisticsTests: XCTestCase {
         try file.seekToEnd(); try file.write(contentsOf: Data(text.utf8))
     }
 
+    private static func statistics(_ reader: TaskDetailReader, url: URL, threadID: String) async throws -> TaskSessionStatistics {
+        try await reader.read(url: url, threadID: threadID).statistics
+    }
+
     func testSharedFileKeepsIndependentCursorsPerThread() async throws {
         let url = try file(tool("one", "1000", "2000") + completed("t", "100"))
-        let reader = TaskSessionStatisticsReader()
-        let first = try await reader.read(url: url, threadID: "root")
-        let other = try await reader.read(url: url, threadID: "other")
+        let reader = TaskDetailReader()
+        let first = try await Self.statistics(reader, url: url, threadID: "root")
+        let other = try await Self.statistics(reader, url: url, threadID: "other")
         XCTAssertEqual(first.ttftSampleCount, 1)
         XCTAssertEqual(other.ttftSampleCount, 0)
         XCTAssertNil(other.toolMilliseconds)
-        let cached = try await reader.read(url: url, threadID: "root")
+        let cached = try await Self.statistics(reader, url: url, threadID: "root")
         let opens = await reader.lastOpenCount
         XCTAssertEqual(cached, first)
         XCTAssertEqual(opens, 0)
     }
 
+    func testSinglePassReadsCostAndStatisticsInOneOpen() async throws {
+        let text = #"{"type":"turn_context","payload":{"model":"gpt-6.1-sol"}}"# + "\n"
+            + #"{"type":"event_msg","payload":{"type":"token_count","info":{"total_token_usage":{"input_tokens":1000000,"cached_input_tokens":0,"output_tokens":0}}}}"# + "\n"
+            + tool("one", "1000", "2500") + completed("t", "300")
+        let url = try file(text)
+        let reader = TaskDetailReader()
+        let details = try await reader.read(url: url, threadID: "root")
+        let opens = await reader.lastOpenCount
+        let bytes = await reader.lastReadByteCount
+        XCTAssertEqual(opens, 1)
+        XCTAssertEqual(bytes, text.utf8.count)
+        XCTAssertEqual(details.cost.total?.amountUSD, 2)
+        XCTAssertEqual(details.statistics.toolMilliseconds, 1500)
+        XCTAssertEqual(details.statistics.meanTTFTMilliseconds, 300)
+
+        let cached = try await reader.read(url: url, threadID: "root")
+        let cachedOpens = await reader.lastOpenCount
+        let cachedBytes = await reader.lastReadByteCount
+        XCTAssertEqual(cached, details)
+        XCTAssertEqual(cachedOpens, 0)
+        XCTAssertEqual(cachedBytes, 0)
+    }
+
     func testLongToolRecordAcrossPollsPreservesTimingAndTTFT() async throws {
         let padding = String(repeating: "a", count: 550_000)
         let url = try file("{\"padding\":\"" + padding)
-        let reader = TaskSessionStatisticsReader()
-        _ = try await reader.read(url: url, threadID: "root")
+        let reader = TaskDetailReader()
+        _ = try await Self.statistics(reader, url: url, threadID: "root")
         let suffix = padding + "\"," + tool("large", "1000", "1200").dropFirst() + completed("t", "400")
         try append(suffix, to: url)
-        let result = try await reader.read(url: url, threadID: "root")
-        let cold = try await TaskSessionStatisticsReader().read(url: url, threadID: "root")
+        let result = try await Self.statistics(reader, url: url, threadID: "root")
+        let cold = try await Self.statistics(TaskDetailReader(), url: url, threadID: "root")
         let bytes = await reader.lastReadByteCount
         XCTAssertEqual(bytes, suffix.utf8.count)
         XCTAssertEqual(result, cold)
@@ -135,28 +162,28 @@ final class TaskSessionStatisticsTests: XCTestCase {
     func testReadIsIncrementalAndBuffersPartialLineWithoutRecounting() async throws {
         let initial = tool("a", "1000", "5000", turn: "a") + completed("a", "1000")
         let url = try file(initial)
-        let reader = TaskSessionStatisticsReader()
-        let first = try await reader.read(url: url, threadID: "root")
+        let reader = TaskDetailReader()
+        let first = try await Self.statistics(reader, url: url, threadID: "root")
         let bytes = await reader.lastReadByteCount
         XCTAssertEqual(bytes, initial.utf8.count)
         XCTAssertEqual(first.toolMilliseconds, 4_000)
-        _ = try await reader.read(url: url, threadID: "root")
+        _ = try await Self.statistics(reader, url: url, threadID: "root")
         let unchanged = await reader.lastReadByteCount
         let opens = await reader.lastOpenCount
         XCTAssertEqual(unchanged, 0); XCTAssertEqual(opens, 0)
         let next = tool("b", "4000", "8000", turn: "b") + completed("b", "3000")
         try append(String(next.dropLast()), to: url)
-        let partial = try await reader.read(url: url, threadID: "root")
+        let partial = try await Self.statistics(reader, url: url, threadID: "root")
         XCTAssertEqual(partial.ttftSampleCount, 1)
         XCTAssertEqual(partial.toolMilliseconds, 7_000)
         try append("\n", to: url)
-        let updated = try await reader.read(url: url, threadID: "root")
+        let updated = try await Self.statistics(reader, url: url, threadID: "root")
         let added = await reader.lastReadByteCount
         XCTAssertEqual(added, 1)
         XCTAssertEqual(updated.meanTTFTMilliseconds, 2_000)
-        let cold = try await TaskSessionStatisticsReader().read(url: url, threadID: "root")
+        let cold = try await Self.statistics(TaskDetailReader(), url: url, threadID: "root")
         XCTAssertEqual(updated, cold)
-        let child = try await reader.read(url: url, threadID: "child")
+        let child = try await Self.statistics(reader, url: url, threadID: "child")
         XCTAssertNil(child.toolMilliseconds)
         XCTAssertNil(child.meanTTFTMilliseconds)
         XCTAssertEqual(child.ttftSampleCount, 0)
@@ -165,57 +192,57 @@ final class TaskSessionStatisticsTests: XCTestCase {
     func testLateOwnershipAcrossChunksAndPartialAppendsMatchesColdRead() async throws {
         let padding = String(repeating: #"{"type":"response_item","payload":{}}"# + "\n", count: 8_000)
         let url = try file(completed("t", "1000") + padding)
-        let reader = TaskSessionStatisticsReader()
-        let unknown = try await reader.read(url: url, threadID: "root")
+        let reader = TaskDetailReader()
+        let unknown = try await Self.statistics(reader, url: url, threadID: "root")
         XCTAssertEqual(unknown.ttftSampleCount, 0)
         let evidence = owner("t")
         try append(String(evidence.dropLast()), to: url)
-        let partial = try await reader.read(url: url, threadID: "root")
+        let partial = try await Self.statistics(reader, url: url, threadID: "root")
         XCTAssertEqual(partial.ttftSampleCount, 0)
         try append("\n", to: url)
-        let confirmed = try await reader.read(url: url, threadID: "root")
+        let confirmed = try await Self.statistics(reader, url: url, threadID: "root")
         XCTAssertEqual(confirmed.meanTTFTMilliseconds, 1_000)
         let bytes = await reader.lastReadByteCount
         XCTAssertEqual(bytes, 1)
-        let cold = try await TaskSessionStatisticsReader().read(url: url, threadID: "root")
+        let cold = try await Self.statistics(TaskDetailReader(), url: url, threadID: "root")
         XCTAssertEqual(confirmed, cold)
         try append(owner("t", thread: "parent"), to: url)
-        let conflicted = try await reader.read(url: url, threadID: "root")
+        let conflicted = try await Self.statistics(reader, url: url, threadID: "root")
         XCTAssertEqual(conflicted.ttftSampleCount, 0)
     }
 
     func testReplacementAndTruncationResetStatistics() async throws {
         let url = try file(owner("old") + completed("old", "1000"))
-        let reader = TaskSessionStatisticsReader()
-        _ = try await reader.read(url: url, threadID: "root")
+        let reader = TaskDetailReader()
+        _ = try await Self.statistics(reader, url: url, threadID: "root")
         // Reusing the turn ID without new evidence must not reuse its former owner.
         try Data(completed("old", "3000").utf8).write(to: url, options: .atomic)
-        let replaced = try await reader.read(url: url, threadID: "root")
+        let replaced = try await Self.statistics(reader, url: url, threadID: "root")
         XCTAssertNil(replaced.toolMilliseconds)
         XCTAssertNil(replaced.meanTTFTMilliseconds)
         try append(owner("old"), to: url)
-        let reowned = try await reader.read(url: url, threadID: "root")
+        let reowned = try await Self.statistics(reader, url: url, threadID: "root")
         XCTAssertEqual(reowned.meanTTFTMilliseconds, 3_000)
         try Data().write(to: url)
-        let truncated = try await reader.read(url: url, threadID: "root")
+        let truncated = try await Self.statistics(reader, url: url, threadID: "root")
         XCTAssertEqual(truncated.ttftSampleCount, 0)
         XCTAssertNil(truncated.meanTTFTMilliseconds)
         try append(completed("old", "1000"), to: url)
-        let afterTruncation = try await reader.read(url: url, threadID: "root")
+        let afterTruncation = try await Self.statistics(reader, url: url, threadID: "root")
         XCTAssertEqual(afterTruncation.ttftSampleCount, 0)
     }
 
     func testCancelledRequestDoesNotPublishCursor() async throws {
         let initial = owner("a") + completed("a", "1000")
         let url = try file(initial)
-        let reader = TaskSessionStatisticsReader()
+        let reader = TaskDetailReader()
         let cancelled = Task {
             withUnsafeCurrentTask { $0?.cancel() }
-            return try await reader.read(url: url, threadID: "root")
+            return try await Self.statistics(reader, url: url, threadID: "root")
         }
         do { _ = try await cancelled.value; XCTFail("expected cancellation") }
         catch is CancellationError { }
-        let result = try await reader.read(url: url, threadID: "root")
+        let result = try await Self.statistics(reader, url: url, threadID: "root")
         let bytes = await reader.lastReadByteCount
         XCTAssertEqual(bytes, initial.utf8.count)
         XCTAssertEqual(result.ttftSampleCount, 1)

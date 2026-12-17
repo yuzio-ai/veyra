@@ -1,20 +1,11 @@
 import SwiftUI
 
-/// Mounted only inside an expanded token disclosure. Calculations and history
-/// I/O stay off the main actor; a result is shown only for its exact request.
+/// Mounted only inside an expanded token disclosure.
 struct TaskAPICostView: View {
-    let task: TaskSnapshot
-    var readEstimate: @Sendable (URL, TokenUsage) async throws -> TaskAPICostEstimate = {
-        try await TaskAPICostReader.shared.estimate(url: $0, expected: $1, pinned: true)
-    }
-
-    private var supplied: TaskAPICostEstimate? {
-        switch task.historySource {
-        case .recorded(let value): value
-        case nil: TaskAPICostEstimate(issues: [.missingUsage])
-        default: nil
-        }
-    }
+    let taskID: String
+    let estimate: TaskAPICostEstimate?
+    let displayedEstimate: TaskAPICostEstimate?
+    let isUpdating: Bool
 
     private func status(_ estimate: TaskAPICostEstimate?) -> String? {
         guard let estimate else { return nil }
@@ -38,14 +29,10 @@ struct TaskAPICostView: View {
     }
 
     var body: some View {
-        TaskHistoryField(task: task, revision: task.updatedAt, model: task.model,
-                         supplied: supplied, unreadable: TaskAPICostEstimate(issues: [.historyUnreadable]),
-                         read: { try await readEstimate($0, task.tokens) }) { estimate, displayed, updating in
-            TaskStatisticLine(label: L10n.text("API cost (reference)"),
-                value: estimate.map { TaskAPICostText.summaryAmount($0.total) } ?? L10n.text("Calculating…"),
-                suffix: status(estimate), infoIdentifier: "monitor.info.api-cost.\(task.id)",
-                info: explanation(displayed, updating: updating))
-            .accessibilityIdentifier("monitor.api-cost.\(task.id)")
-        }
+        TaskStatisticLine(label: L10n.text("API cost (reference)"),
+            value: estimate.map { TaskAPICostText.summaryAmount($0.total) } ?? L10n.text("Calculating…"),
+            suffix: status(estimate), infoIdentifier: "monitor.info.api-cost.\(taskID)",
+            info: explanation(displayedEstimate, updating: isUpdating))
+        .accessibilityIdentifier("monitor.api-cost.\(taskID)")
     }
 }

@@ -89,31 +89,6 @@ struct TaskSessionLedger: Sendable {
     }
 }
 
-/// Independent from the polling tail reader. Called only from an expanded disclosure.
-actor TaskSessionStatisticsReader {
-    static let shared = TaskSessionStatisticsReader()
-
-    private struct Key: Hashable { let url: URL; let threadID: String }
-    private struct State {
-        var ledger: TaskSessionLedger
-        var statistics = TaskSessionStatistics()
-    }
-    private var history = SessionHistoryCache<Key, State>()
-    var lastReadByteCount: Int { history.lastReadByteCount }
-    var lastOpenCount: Int { history.lastOpenCount }
-
-    func read(url: URL, threadID: String, pinned: Bool = false) throws -> TaskSessionStatistics {
-        let key = Key(url: url, threadID: threadID)
-        return try history.read(url: url, key: key, pinned: pinned,
-                                initial: State(ledger: TaskSessionLedger(threadID: threadID))) { state, line in
-            try Task.checkCancellation()
-            state.ledger.apply(line)
-        } finish: { state in
-            state.statistics = state.ledger.result()
-        }.statistics
-    }
-}
-
 enum TaskSessionText {
     static func basedOn(_ turns: Int64) -> String { L10n.text("Based on \(turns) turns") }
 

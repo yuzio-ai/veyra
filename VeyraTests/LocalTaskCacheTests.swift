@@ -610,7 +610,7 @@ final class LocalTaskCacheTests: XCTestCase {
         try files.createSymbolicLink(at: link, withDestinationURL: first)
         try fixture.insert("task", path: link)
         let reader = LocalTaskReader { _ in ProcessEvidence(threadIDs: ["task"]) }
-        let cost = TaskAPICostReader(), timing = TaskSessionStatisticsReader()
+        let details = TaskDetailReader()
         for count in 1...3 {
             if count == 2 { try Data(events(2).utf8).appendTo(first) }
             if count == 3 {
@@ -621,24 +621,17 @@ final class LocalTaskCacheTests: XCTestCase {
             let task = try XCTUnwrap(result.tasks.first)
             guard case .codex(let target) = task.historySource else { return XCTFail("Missing detail URL") }
             XCTAssertEqual(target, try RolloutFile.physicalURL(count == 3 ? second : first))
-            let estimate = try await cost.estimate(url: target, expected: task.tokens, pinned: true)
-            let stats = try await timing.read(url: target, threadID: task.id, pinned: true)
-            XCTAssertEqual(estimate.total?.amountUSD, Decimal(count * 2))
-            XCTAssertEqual(stats.toolMilliseconds, Double(count * 200))
-            let aliasCost = try await cost.estimate(url: link, expected: task.tokens)
-            let aliasStats = try await timing.read(url: link, threadID: task.id)
-            XCTAssertEqual(aliasCost, estimate)
-            XCTAssertEqual(aliasStats, stats)
+            let actual = try await details.read(url: target, threadID: task.id, expectedTokens: task.tokens, pinned: true)
+            XCTAssertEqual(actual.cost.total?.amountUSD, Decimal(count * 2))
+            XCTAssertEqual(actual.statistics.toolMilliseconds, Double(count * 200))
+            let alias = try await details.read(url: link, threadID: task.id, expectedTokens: task.tokens)
+            XCTAssertEqual(alias, actual)
         }
         let approved = try RolloutFile.physicalURL(second)
         try files.removeItem(at: second)
         try files.createSymbolicLink(at: second, withDestinationURL: first)
         do {
-            _ = try await cost.estimate(url: approved, pinned: true)
-            XCTFail("Previously approved path became a link")
-        } catch let error as CocoaError { XCTAssertEqual(error.code, .fileReadNoPermission) }
-        do {
-            _ = try await timing.read(url: approved, threadID: "task", pinned: true)
+            _ = try await details.read(url: approved, threadID: "task", pinned: true)
             XCTFail("Previously approved path became a link")
         } catch let error as CocoaError { XCTAssertEqual(error.code, .fileReadNoPermission) }
     }

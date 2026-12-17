@@ -318,8 +318,6 @@ enum TaskHistorySource: Equatable, Sendable {
     case codex(URL)
     /// The task is known, but its history could not be opened or verified.
     case unreadable
-    /// An already computed reference, also used by deterministic previews.
-    case recorded(TaskAPICostEstimate)
 }
 
 struct TaskSnapshot: Identifiable, Equatable, Sendable {
@@ -342,8 +340,6 @@ struct TaskSnapshot: Identifiable, Equatable, Sendable {
     var historySource: TaskHistorySource?
     var contextUsage: ContextWindowUsage?
     var rolloutModifiedAt: Date?
-    /// Fixture-only snapshots avoid reading real session history during previews.
-    var sessionStatistics: TaskSessionStatistics?
     var recordedOrigin: TaskOrigin?
     /// The badge stays short so the identity row keeps one line; the full
     /// product name is the badge's help and accessibility text.
