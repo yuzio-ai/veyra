@@ -339,9 +339,8 @@ struct TaskSnapshot: Identifiable, Equatable, Sendable {
     var contextUsage: ContextWindowUsage?
     var rolloutModifiedAt: Date?
     var recordedOrigin: TaskOrigin?
-    /// The badge stays short so the identity row keeps one line; the full
-    /// product name is the badge's help and accessibility text.
     var sourceLabel: String { recordedOrigin?.label ?? source.label }
+    /// The source badge uses this description for its tooltip and accessibility label.
     var sourceDetail: String { recordedOrigin?.detail ?? source.label }
 }
 
