@@ -39,26 +39,32 @@ struct SettingsActionRow<Content: View>: View {
 }
 
 struct MonitorSettings: View {
-    @Bindable var store: MonitorStore
     @Bindable var updates: UpdateStore
     let shortcuts: ShortcutStore
+    @State private var codexSettings: CodexSettingsStore
+
+    init(store: MonitorStore, updates: UpdateStore, shortcuts: ShortcutStore) {
+        self.updates = updates
+        self.shortcuts = shortcuts
+        _codexSettings = State(initialValue: CodexSettingsStore(store: store))
+    }
 
     var body: some View {
         GeometryReader { geometry in
             ScrollView(.vertical) {
-                SettingsForm(store: store, updates: updates, shortcuts: shortcuts)
+                SettingsForm(codexSettings: codexSettings, updates: updates, shortcuts: shortcuts)
                     .frame(maxWidth: SettingsLayout.maximumFormWidth)
                     .frame(maxWidth: .infinity)
             }
             .environment(\.settingsCompactLayout, geometry.size.width < SettingsLayout.width)
         }
         .frame(idealWidth: SettingsLayout.width, idealHeight: SettingsWindowGeometry.defaultContentSize.height)
-        .task { await store.detectConfiguration() }
+        .task { await codexSettings.detect() }
     }
 }
 
 private struct SettingsForm: View {
-    let store: MonitorStore
+    let codexSettings: CodexSettingsStore
     let updates: UpdateStore
     let shortcuts: ShortcutStore
 
@@ -66,7 +72,7 @@ private struct SettingsForm: View {
         VStack(alignment: .leading, spacing: SettingsLayout.sectionSpacing / 2) {
             ShortcutSettingsSection(shortcuts: shortcuts)
             Divider()
-            CodexSettingsSection(store: store)
+            CodexSettingsSection(settings: codexSettings)
             Divider()
             UpdateSettingsSection(updates: updates)
         }
@@ -77,7 +83,7 @@ private struct SettingsForm: View {
 }
 
 private struct CodexSettingsSection: View {
-    @Bindable var store: MonitorStore
+    @Bindable var settings: CodexSettingsStore
 
     var body: some View {
         VStack(alignment: .leading, spacing: SettingsLayout.contentSpacing) {
@@ -88,16 +94,16 @@ private struct CodexSettingsSection: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
             VStack(alignment: .leading, spacing: SettingsLayout.rowSpacing) {
-                PathSettingRow(store: store, field: .home)
-                PathSettingRow(store: store, field: .executable)
-                CodexStatusRow(store: store)
+                PathSettingRow(settings: settings, field: .home)
+                PathSettingRow(settings: settings, field: .executable)
+                CodexStatusRow(settings: settings)
             }
         }
     }
 }
 
 private struct PathSettingRow: View {
-    @Bindable var store: MonitorStore
+    @Bindable var settings: CodexSettingsStore
     let field: CodexPathField
     @State private var draft: String?
     @State private var error: CodexPathError?
@@ -108,7 +114,7 @@ private struct PathSettingRow: View {
         field == .home ? L10n.text("Choose data directory…") : L10n.text("Choose executable…")
     }
     private var text: Binding<String> {
-        Binding(get: { draft ?? store.displayedPath(for: field) }, set: { value in
+        Binding(get: { draft ?? settings.displayedPath(for: field) }, set: { value in
             draft = value
             error = nil
             submission += 1
@@ -133,7 +139,7 @@ private struct PathSettingRow: View {
                     .accessibilityElement(children: .combine)
             }
         }
-        .onChange(of: store.pathResetRevision) { resetDraft() }
+        .onChange(of: settings.resetRevision) { resetDraft() }
         .onAppear { resetDraft() }
         .onDisappear { resetDraft() }
     }
@@ -146,11 +152,11 @@ private struct PathSettingRow: View {
 
     private func commit() {
         guard let value = draft else { return }
-        if value == store.displayedPath(for: field) { resetDraft(); return }
+        if value == settings.displayedPath(for: field) { resetDraft(); return }
         submission += 1
-        let request = submission, resetVersion = store.pathResetRevision
+        let request = submission, resetVersion = settings.resetRevision
         Task {
-            let result = await store.commitPath(value, field: field, resetVersion: resetVersion)
+            let result = await settings.commit(value, field: field, resetVersion: resetVersion)
             guard request == submission else { return }
             switch result {
             case .applied, .unchanged: draft = nil; error = nil
@@ -175,12 +181,12 @@ private struct PathSettingRow: View {
 }
 
 private struct CodexStatusRow: View {
-    @Bindable var store: MonitorStore
+    @Bindable var settings: CodexSettingsStore
 
     private var message: String {
-        switch store.configurationState {
+        switch settings.state {
         case .detecting: L10n.text("Detecting Codex…")
-        case .valid: store.hasManualPaths ? L10n.text("Codex paths verified") : L10n.text("Codex detected automatically")
+        case .valid: settings.hasManualPaths ? L10n.text("Codex paths verified") : L10n.text("Codex detected automatically")
         case .notFound: L10n.text("Codex not detected. Check its paths in Settings.")
         case .invalid(.home): L10n.text("Codex data directory is unavailable")
         case .invalid(.executable): L10n.text("Codex executable is invalid")
@@ -190,11 +196,11 @@ private struct CodexStatusRow: View {
     var body: some View {
         SettingsActionRow {
             HStack(spacing: 6) {
-                if store.configurationState == .detecting {
+                if settings.state == .detecting {
                     ProgressView().controlSize(.small).accessibilityHidden(true)
                 } else {
-                    Image(systemName: store.configurationState == .valid ? "checkmark.circle" : (store.configurationState == .notFound ? "info.circle" : "exclamationmark.circle"))
-                        .foregroundStyle(store.configurationState == .valid || store.configurationState == .notFound ? Color.secondary : Color.orange)
+                    Image(systemName: settings.state == .valid ? "checkmark.circle" : (settings.state == .notFound ? "info.circle" : "exclamationmark.circle"))
+                        .foregroundStyle(settings.state == .valid || settings.state == .notFound ? Color.secondary : Color.orange)
                         .accessibilityHidden(true)
                 }
                 Text(message).fixedSize(horizontal: false, vertical: true)
@@ -203,14 +209,14 @@ private struct CodexStatusRow: View {
             .accessibilityLabel(message)
             .accessibilityIdentifier("settings.codex.status")
             .frame(maxWidth: .infinity, alignment: .leading)
-            if store.hasManualPaths {
+            if settings.hasManualPaths {
                 Button("Restore automatic detection") {
                     // End native editing before invalidating any blur-triggered submission.
                     NSApp.keyWindow?.makeFirstResponder(nil)
-                    Task { await store.restoreAutomaticPaths() }
+                    Task { await settings.restoreAutomatic() }
                 }
             } else {
-                Button("Detect Again") { Task { await store.detectConfiguration() } }
+                Button("Detect Again") { Task { await settings.detect() } }
             }
         }
         .font(.subheadline).foregroundStyle(.secondary)
