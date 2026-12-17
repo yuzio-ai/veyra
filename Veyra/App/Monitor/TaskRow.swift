@@ -17,7 +17,7 @@ struct TaskRow: View {
             }
             TaskContextUsageView(taskID: task.id, usage: task.contextUsage)
             TaskTokenSummary(taskID: task.id, title: task.title, tokens: task.tokens,
-                             isSubagent: isSubagent, expanded: $expanded)
+                             expanded: $expanded)
             if expanded {
                 TaskTokenDetails(task: task)
             }

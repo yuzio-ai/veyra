@@ -195,13 +195,12 @@ struct TaskTokenSummary: View {
     let taskID: String
     let title: String
     let tokens: TokenUsage
-    let isSubagent: Bool
     @Binding var expanded: Bool
 
     var body: some View {
         ViewThatFits(in: .horizontal) {
-            TaskTokenSummaryLabel(tokens: tokens, isSubagent: isSubagent, expanded: expanded, stacked: false)
-            TaskTokenSummaryLabel(tokens: tokens, isSubagent: isSubagent, expanded: expanded, stacked: true)
+            TaskTokenSummaryLabel(tokens: tokens, expanded: expanded, stacked: false)
+            TaskTokenSummaryLabel(tokens: tokens, expanded: expanded, stacked: true)
         }
         .frame(maxWidth: .infinity, minHeight: 22)
         .accessibilityHidden(true)
@@ -216,7 +215,6 @@ struct TaskTokenSummary: View {
 
 private struct TaskTokenSummaryLabel: View {
     let tokens: TokenUsage
-    let isSubagent: Bool
     let expanded: Bool
     let stacked: Bool
 
@@ -253,40 +251,20 @@ private struct TaskTokenDisclosure: NSViewRepresentable {
     let help: String
     var action: @MainActor () -> Void
 
-    @MainActor final class Coordinator: NSObject {
-        var action: @MainActor () -> Void
-        init(action: @escaping @MainActor () -> Void) { self.action = action }
-        @objc func invoke() { action() }
+    func makeNSView(context: Context) -> MonitorNativeButton {
+        MonitorNativeButton(style: .disclosure)
     }
 
-    func makeCoordinator() -> Coordinator { Coordinator(action: action) }
-    func makeNSView(context: Context) -> TaskTokenNativeButton {
-        let button = TaskTokenNativeButton(title: "", target: context.coordinator, action: #selector(Coordinator.invoke))
-        button.isBordered = false
-        button.isTransparent = true
-        button.focusRingType = .exterior
-        return button
-    }
-    func updateNSView(_ button: TaskTokenNativeButton, context: Context) {
-        context.coordinator.action = action
+    func updateNSView(_ button: MonitorNativeButton, context: Context) {
+        button.onAction = { _ in action() }
         button.setAccessibilityIdentifier(identifier)
         button.setAccessibilityLabel(label)
         button.spokenValue = value
         button.toolTip = help
     }
-    func sizeThatFits(_ proposal: ProposedViewSize, nsView: TaskTokenNativeButton, context: Context) -> CGSize? {
-        CGSize(width: proposal.width ?? PanelSizing.width - 60, height: proposal.height ?? 22)
-    }
-}
 
-private final class TaskTokenNativeButton: MonitorNativeButton {
-    var spokenValue = ""
-    override var acceptsFirstResponder: Bool { true }
-    override func accessibilityValue() -> Any? { spokenValue }
-    override func keyDown(with event: NSEvent) {
-        if event.keyCode == 49 || event.keyCode == 36 {
-            if !event.isARepeat { performClick(nil) }
-        } else { super.keyDown(with: event) }
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: MonitorNativeButton, context: Context) -> CGSize? {
+        CGSize(width: proposal.width ?? PanelSizing.width - 60, height: proposal.height ?? 22)
     }
 }
 

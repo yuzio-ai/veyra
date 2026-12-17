@@ -29,7 +29,7 @@ extension EnvironmentValues {
 @MainActor
 final class TaskInfoPresenter: NSObject, NSPopoverDelegate {
     private var popover: NSPopover?
-    private weak var anchor: TaskInfoNativeButton?
+    private weak var anchor: MonitorNativeButton?
     private var content: TaskInfoContent?
     private var openedWithKeyboardFocus = false
     private var keyMonitor: Any?
@@ -37,7 +37,7 @@ final class TaskInfoPresenter: NSObject, NSPopoverDelegate {
     private(set) var shownIdentifier: String?
     var window: NSWindow? { popover?.contentViewController?.view.window }
 
-    func toggle(from button: TaskInfoNativeButton, identifier: String, content: TaskInfoContent) {
+    func toggle(from button: MonitorNativeButton, identifier: String, content: TaskInfoContent) {
         button.clearTransientHighlight()
         let keyboardOrigin = button.usesKeyboardFocusAppearance
         if anchor === button {
@@ -72,13 +72,13 @@ final class TaskInfoPresenter: NSObject, NSPopoverDelegate {
             }
     }
 
-    func update(anchor button: TaskInfoNativeButton, identifier: String, content: TaskInfoContent) {
+    func update(anchor button: MonitorNativeButton, identifier: String, content: TaskInfoContent) {
         guard anchor === button else { return }
         guard shownIdentifier == identifier else { dismiss(restoringFocus: false); return }
         if self.content != content { install(content) }
     }
 
-    func dismiss(ifAnchor button: TaskInfoNativeButton) {
+    func dismiss(ifAnchor button: MonitorNativeButton) {
         if anchor === button { dismiss(restoringFocus: false) }
     }
 
@@ -204,32 +204,26 @@ struct TaskInfoButton: NSViewRepresentable {
     @Environment(\.taskInfoPresenter) private var presenter
     @Environment(\.monitorPanelActive) private var active
 
-    @MainActor final class Coordinator: NSObject {
-        weak var presenter: TaskInfoPresenter?
-        var identifier = ""
-        var content = TaskInfoContent(title: "")
-        @objc func invoke(_ button: TaskInfoNativeButton) {
-            presenter?.toggle(from: button, identifier: identifier, content: content)
-        }
-    }
-
-    func makeCoordinator() -> Coordinator { Coordinator() }
-    func makeNSView(context: Context) -> TaskInfoNativeButton {
-        let button = TaskInfoNativeButton(title: "", target: context.coordinator, action: #selector(Coordinator.invoke(_:)))
-        button.isBordered = false
-        button.setButtonType(.momentaryPushIn)
-        button.imagePosition = .imageOnly
-        button.focusRingType = .none
-        (button.cell as? NSButtonCell)?.highlightsBy = []
+    func makeNSView(context: Context) -> MonitorNativeButton {
+        let button = MonitorNativeButton(style: .info)
         button.image = NSImage(systemSymbolName: "info.circle", accessibilityDescription: nil)?
             .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 11, weight: .regular))
         button.contentTintColor = .secondaryLabelColor
         return button
     }
-    func updateNSView(_ button: TaskInfoNativeButton, context: Context) {
-        let coordinator = context.coordinator
-        coordinator.presenter = presenter; coordinator.identifier = identifier; coordinator.content = content
-        button.presenter = presenter
+
+    func updateNSView(_ button: MonitorNativeButton, context: Context) {
+        button.onAction = { [weak presenter] button in
+            presenter?.toggle(from: button, identifier: identifier, content: content)
+        }
+        button.onCancel = { [weak presenter] in
+            guard let presenter, presenter.shownIdentifier != nil else { return false }
+            presenter.dismiss()
+            return true
+        }
+        button.onDismantle = { [weak presenter] button in
+            presenter?.dismiss(ifAnchor: button)
+        }
         button.isEnabled = active
         button.setAccessibilityIdentifier(identifier)
         button.setAccessibilityLabel(L10n.text("About \(content.title)"))
@@ -237,70 +231,13 @@ struct TaskInfoButton: NSViewRepresentable {
         if active { presenter?.update(anchor: button, identifier: identifier, content: content) }
         else { presenter?.dismiss(ifAnchor: button) }
     }
-    static func dismantleNSView(_ button: TaskInfoNativeButton, coordinator: Coordinator) {
-        coordinator.presenter?.dismiss(ifAnchor: button)
+
+    static func dismantleNSView(_ button: MonitorNativeButton, coordinator: ()) {
+        button.onDismantle?(button)
     }
-    func sizeThatFits(_ proposal: ProposedViewSize, nsView: TaskInfoNativeButton, context: Context) -> CGSize? {
+
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: MonitorNativeButton, context: Context) -> CGSize? {
         CGSize(width: 18, height: 18)
-    }
-}
-
-final class TaskInfoNativeButton: MonitorNativeButton {
-    weak var presenter: TaskInfoPresenter?
-    private(set) var usesKeyboardFocusAppearance = false
-    override var acceptsFirstResponder: Bool { isEnabled }
-    override var intrinsicContentSize: NSSize { NSSize(width: 18, height: 18) }
-
-    func setKeyboardFocusAppearance(_ visible: Bool) {
-        usesKeyboardFocusAppearance = visible
-        needsDisplay = true
-    }
-
-    func clearTransientHighlight() {
-        highlight(false)
-        state = .off
-        needsDisplay = true
-    }
-
-    override func becomeFirstResponder() -> Bool {
-        let accepted = super.becomeFirstResponder()
-        if accepted, NSApp.currentEvent?.type == .keyDown { setKeyboardFocusAppearance(true) }
-        return accepted
-    }
-
-    override func resignFirstResponder() -> Bool {
-        let resigned = super.resignFirstResponder()
-        if resigned { setKeyboardFocusAppearance(false) }
-        return resigned
-    }
-
-    override func mouseDown(with event: NSEvent) {
-        setKeyboardFocusAppearance(false)
-        defer { clearTransientHighlight() }
-        super.mouseDown(with: event)
-    }
-
-    override func draw(_ dirtyRect: NSRect) {
-        super.draw(dirtyRect)
-        if isEnabled, usesKeyboardFocusAppearance, window?.isKeyWindow == true, window?.firstResponder === self {
-            NSColor.keyboardFocusIndicatorColor.setStroke()
-            let ring = NSBezierPath(ovalIn: bounds.insetBy(dx: 1, dy: 1))
-            ring.lineWidth = 1.5
-            ring.stroke()
-        }
-    }
-    override func cancelOperation(_ sender: Any?) {
-        if presenter?.shownIdentifier != nil { presenter?.dismiss() }
-        else { super.cancelOperation(sender) }
-    }
-    override func keyDown(with event: NSEvent) {
-        if event.keyCode == 49 || event.keyCode == 36 {
-            if isEnabled, !event.isARepeat {
-                setKeyboardFocusAppearance(true)
-                performClick(nil)
-                clearTransientHighlight()
-            }
-        } else { super.keyDown(with: event) }
     }
 }
 
