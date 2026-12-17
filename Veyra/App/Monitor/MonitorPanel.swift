@@ -5,7 +5,6 @@ let monitorAccent = Color(nsColor: .systemGreen)
 struct MonitorPanel: View {
     @Bindable var store: MonitorStore
     var updates: UpdateStore?
-    var screenOverride: PanelScreenMetrics?
     var onSizingChange: ((PanelSizing) -> Void)?
     var openSettings: (() -> Void)?
     @State private var showUnknown = false
@@ -16,20 +15,15 @@ struct MonitorPanel: View {
     @State private var footerHeight: CGFloat = 0
     @State private var screen = PanelScreenMetrics(visibleHeight: 800)
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
-    @Environment(\.monitorOpaquePreview) private var opaquePreview
 
-    init(store: MonitorStore, updates: UpdateStore? = nil, screenOverride: PanelScreenMetrics? = nil,
-         initiallyExpandedTaskIDs: Set<String> = [], initiallyShowUnknown: Bool = false,
+    init(store: MonitorStore, updates: UpdateStore? = nil,
          onSizingChange: ((PanelSizing) -> Void)? = nil, openSettings: (() -> Void)? = nil,
          infoPresenter: TaskInfoPresenter? = nil) {
         self.store = store
         self.updates = updates
-        self.screenOverride = screenOverride
         self.onSizingChange = onSizingChange
         self.openSettings = openSettings
-        _expandedTaskIDs = State(initialValue: initiallyExpandedTaskIDs)
         _infoPresenter = State(initialValue: infoPresenter ?? TaskInfoPresenter())
-        _showUnknown = State(initialValue: initiallyShowUnknown)
     }
 
     var body: some View {
@@ -69,18 +63,18 @@ struct MonitorPanel: View {
         .frame(width: PanelSizing.width)
         .fixedSize(horizontal: false, vertical: true)
         .background {
-            if reduceTransparency || opaquePreview { Color(nsColor: .windowBackgroundColor) }
+            if reduceTransparency { Color(nsColor: .windowBackgroundColor) }
         }
         .background {
             PanelWindowReader(onChange: { screen = $0 }, onVisibilityChange: { visible in
                 store.setPanelVisible(visible)
-                if visible, !store.isPreview {
+                if visible {
                     Task { await updates?.checkAutomatically() }
                 }
             })
                 .allowsHitTesting(false)
         }
-        .environment(\.monitorPanelActive, store.panelVisible || store.isPreview)
+        .environment(\.monitorPanelActive, store.panelVisible)
         .environment(\.taskInfoPresenter, infoPresenter)
         .foregroundStyle(.primary)
         .onChange(of: sizing, initial: true) { _, value in onSizingChange?(value) }
@@ -92,7 +86,7 @@ struct MonitorPanel: View {
 
     private var sizing: PanelSizing {
         PanelSizing(contentHeight: contentHeight, headerHeight: headerHeight, footerHeight: footerHeight,
-                    screen: screenOverride ?? screen)
+                    screen: screen)
     }
 
     private var footer: some View {
@@ -184,10 +178,8 @@ struct MonitorTimeline<Content: View>: View {
     var deadline: Date?
     @ViewBuilder var content: (Date) -> Content
     @Environment(\.monitorPanelActive) private var active
-    @Environment(\.monitorReferenceDate) private var referenceDate
     var body: some View {
-        if let referenceDate { content(referenceDate) }
-        else if active && enabled {
+        if active && enabled {
             if let deadline { MonitorDeadlineTimeline(deadline: deadline, content: content) }
             else { TimelineView(.periodic(from: .now, by: interval)) { content($0.date) } }
         } else { content(.now) }

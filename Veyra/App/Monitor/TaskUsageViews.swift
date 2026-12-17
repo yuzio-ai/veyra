@@ -5,7 +5,6 @@ struct TaskContextUsageView: View {
     let usage: ContextWindowUsage?
     @Environment(\.locale) private var locale
     @Environment(\.colorSchemeContrast) private var contrast
-    @Environment(\.monitorPreviewContrast) private var previewContrast
 
     private var percent: String {
         usage.map { $0.percent.formatted(.number.locale(locale).precision(.fractionLength(0))) + "%" } ?? "—"
@@ -50,7 +49,7 @@ struct TaskContextUsageView: View {
                     }
                 }
                 .overlay {
-                    if (previewContrast ?? contrast) == .increased {
+                    if contrast == .increased {
                         Capsule().strokeBorder(.secondary, lineWidth: 1)
                     }
                 }

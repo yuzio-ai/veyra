@@ -1,51 +1,17 @@
 import AppKit
 import SwiftUI
 
-private struct OpaquePreviewKey: EnvironmentKey {
-    static let defaultValue = false
-}
-
-private struct MonitorReferenceDateKey: EnvironmentKey {
-    static let defaultValue: Date? = nil
-}
-
-private struct MonitorPreviewContrastKey: EnvironmentKey {
-    static let defaultValue: ColorSchemeContrast? = nil
-}
-
-extension EnvironmentValues {
-    /// Developer-only layout rendering; never changes the system setting.
-    var monitorOpaquePreview: Bool {
-        get { self[OpaquePreviewKey.self] }
-        set { self[OpaquePreviewKey.self] = newValue }
-    }
-
-    /// Freeze timestamps in explicit developer fixtures, never in the live monitor.
-    var monitorReferenceDate: Date? {
-        get { self[MonitorReferenceDateKey.self] }
-        set { self[MonitorReferenceDateKey.self] = newValue }
-    }
-
-    /// A fixture input: the real accessibility contrast environment is read-only.
-    var monitorPreviewContrast: ColorSchemeContrast? {
-        get { self[MonitorPreviewContrastKey.self] }
-        set { self[MonitorPreviewContrastKey.self] = newValue }
-    }
-}
-
 struct ControlCenterTile: ViewModifier {
     @Environment(\.displayScale) private var displayScale
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
     @Environment(\.colorSchemeContrast) private var contrast
-    @Environment(\.monitorPreviewContrast) private var previewContrast
-    @Environment(\.monitorOpaquePreview) private var opaquePreview
 
     func body(content: Content) -> some View {
         let shape = RoundedRectangle(cornerRadius: 20, style: .continuous)
-        let increasedContrast = (previewContrast ?? contrast) == .increased
+        let increasedContrast = contrast == .increased
         content
             .background {
-                if reduceTransparency || opaquePreview {
+                if reduceTransparency {
                     shape.fill(Color(nsColor: .controlBackgroundColor))
                 } else {
                     // The system owns the popover material; scrolling cards use
@@ -70,7 +36,6 @@ struct MonitorActionButton: NSViewRepresentable {
     var action: @MainActor () -> Void
     @Environment(\.isEnabled) private var isEnabled
     @Environment(\.colorSchemeContrast) private var contrast
-    @Environment(\.monitorPreviewContrast) private var previewContrast
 
     @MainActor final class Coordinator: NSObject {
         var action: @MainActor () -> Void
@@ -99,7 +64,7 @@ struct MonitorActionButton: NSViewRepresentable {
         button.image = NSImage(systemSymbolName: systemName, accessibilityDescription: nil)?
             .withSymbolConfiguration(NSImage.SymbolConfiguration(pointSize: 14, weight: .medium))
         button.isEnabled = isEnabled
-        button.increasedContrast = (previewContrast ?? contrast) == .increased
+        button.increasedContrast = contrast == .increased
         button.toolTip = help
         button.setAccessibilityLabel(label)
         button.setAccessibilityIdentifier(identifier)

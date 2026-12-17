@@ -75,8 +75,10 @@ final class MonitorStoreTests: XCTestCase {
                             fetchedAt: Date(timeIntervalSince1970: 200), accountID: "account-a"), didRequestQuota: true)
     }
     func testMenuSeparatesIconFromWarningsAndReadTimestamp() {
-        let store = MonitorStore()
-        store.isPreview = true
+        let suite = "veyra-menu-test-\(UUID().uuidString)"
+        let isolated = UserDefaults(suiteName: suite)!
+        addTeardownBlock { UserDefaults.standard.removePersistentDomain(forName: suite) }
+        let store = MonitorStore(defaults: isolated, inspectServices: { _ in true })
         store.tasksUpdatedAt = .now
         let original = store.menu
         store.tasksUpdatedAt = .distantFuture

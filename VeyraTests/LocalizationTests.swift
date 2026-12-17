@@ -78,8 +78,10 @@ final class LocalizationTests: XCTestCase {
     func testWarningsPreserveConfirmedMenuCountInEitherLanguage() {
         for language in ["en", "zh-Hans"] {
             L10n.$languageOverride.withValue(language) {
-                let store = MonitorStore()
-                store.isPreview = true
+                let suite = "veyra-l10n-test-\(UUID().uuidString)"
+                let defaults = UserDefaults(suiteName: suite)!
+                addTeardownBlock { UserDefaults.standard.removePersistentDomain(forName: suite) }
+                let store = MonitorStore(defaults: defaults, inspectServices: { _ in true })
                 store.tasksUpdatedAt = .now
                 let base = language == "en" ? "Quota — · Running 0" : "额度 — · 运行 0"
                 store.taskWarning = .processUnverified
@@ -93,11 +95,11 @@ final class LocalizationTests: XCTestCase {
                 XCTAssertEqual(store.taskSourceWarningSummary, language == "en"
                     ? "Some task data is unavailable. Running count may be incomplete."
                     : "部分任务数据暂不可用，运行数量可能不完整。")
-                store.taskError = nil
-                store.previewCodexServicesAvailable = false
-                XCTAssertEqual(store.menu.tooltip, language == "en" ? "Running 0" : "运行 0")
-                store.taskError = "fixture warning"
-                XCTAssertEqual(store.menu.icon.taskCount, "0")
+                let tasksOnly = MonitorStore(defaults: defaults, inspectServices: { _ in false })
+                tasksOnly.tasksUpdatedAt = .now
+                XCTAssertEqual(tasksOnly.menu.tooltip, language == "en" ? "Running 0" : "运行 0")
+                tasksOnly.taskError = "fixture warning"
+                XCTAssertEqual(tasksOnly.menu.icon.taskCount, "0")
             }
         }
     }

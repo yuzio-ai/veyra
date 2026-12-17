@@ -41,13 +41,12 @@ struct SettingsActionRow<Content: View>: View {
 struct MonitorSettings: View {
     @Bindable var store: MonitorStore
     @Bindable var updates: UpdateStore
-    var shortcuts: ShortcutStore?
-    @State private var previewShortcuts = ShortcutStore(registrar: CarbonHotKeyRegistrar())
+    let shortcuts: ShortcutStore
 
     var body: some View {
         GeometryReader { geometry in
             ScrollView(.vertical) {
-                SettingsForm(store: store, updates: updates, shortcuts: shortcuts ?? previewShortcuts)
+                SettingsForm(store: store, updates: updates, shortcuts: shortcuts)
                     .frame(maxWidth: SettingsLayout.maximumFormWidth)
                     .frame(maxWidth: .infinity)
             }

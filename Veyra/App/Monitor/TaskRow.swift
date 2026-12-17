@@ -87,13 +87,12 @@ private struct TaskIdentityBadges: View {
 private struct TaskElapsedTime: View {
     let activity: TaskActivity
     let startedAt: Date?
-    @Environment(\.monitorReferenceDate) private var referenceDate
 
     var body: some View {
         Group {
             if activity == .running {
                 MonitorTimeline(interval: 1) { now in
-                    Label(L10n.text("This turn \(DisplayFormat.duration(since: startedAt, now: referenceDate ?? now))"), systemImage: "clock")
+                    Label(L10n.text("This turn \(DisplayFormat.duration(since: startedAt, now: now))"), systemImage: "clock")
                 }
             } else { Label("Unknown status", systemImage: "clock") }
         }

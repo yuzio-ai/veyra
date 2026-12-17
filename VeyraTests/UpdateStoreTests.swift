@@ -50,59 +50,56 @@ final class UpdateStoreTests: XCTestCase {
                     now: { clock.date }, fetch: { try await fixture.fetch() })
     }
 
-    func testSettingsStatusIsLocalizedAndSeparateFromCurrentVersion() {
+    func testSettingsStatusIsLocalizedAndSeparateFromCurrentVersion() async throws {
         let version = "7.4.2"
         for language in ["en", "zh-Hans"] {
-            L10n.$languageOverride.withValue(language) {
-                let chinese = language == "zh-Hans"
-                for state in UpdateStore.PreviewState.allCases {
-                    let store = UpdateStore.preview(state, currentVersion: version)
-                    XCTAssertEqual(store.currentVersion, version)
-                    switch state {
-                    case .idle, .available:
-                        XCTAssertNil(store.settingsStatus)
-                    case .checking:
-                        XCTAssertEqual(store.settingsStatus, chinese ? "正在检查更新…" : "Checking for updates…")
-                    case .current:
-                        XCTAssertEqual(store.settingsStatus, chinese ? "已是最新版本" : "You’re up to date")
-                    case .failed, .limited, .availableFailed:
-                        XCTAssertEqual(store.settingsStatus, chinese ? "暂时无法检查更新" : "Unable to check for updates right now")
-                    }
-                    if let status = store.settingsStatus {
-                        XCTAssertFalse(status.contains(version))
-                        XCTAssertFalse(status.contains("GitHub"))
-                    }
-                    if state == .available || state == .availableFailed { XCTAssertNotNil(store.availableRelease) }
-                }
-            }
-        }
-    }
+            let chinese = language == "zh-Hans"
+            let fixture = UpdateFixture()
+            let clock = UpdateTestClock()
 
-    func testPreviewVersionsFollowTheBuiltAppAndInjectedVersionsWithoutNetworking() async throws {
-        let bundledVersion = try XCTUnwrap(Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String)
-        // This is a standalone XCTest bundle; Bundle.main is xctest, not Veyra.app.
-        // The native settings fixture also checks the real app's bundle version.
-        for version in ["2.7.9", "10.0.0"] {
-            for state in UpdateStore.PreviewState.allCases {
-                let store = UpdateStore.preview(state, currentVersion: version)
-                XCTAssertEqual(store.currentVersion, version)
-                if state == .available || state == .availableFailed {
-                    let release = try XCTUnwrap(store.availableRelease)
-                    XCTAssertGreaterThan(try XCTUnwrap(AppVersion(release.version)), try XCTUnwrap(AppVersion(version)))
-                    XCTAssertTrue(release.pageURL.path.hasSuffix("/v" + release.version))
-                    // Preview stores remain offline even when checks are requested.
-                    await store.checkAutomatically()
-                    await store.checkManually()
-                    XCTAssertEqual(store.availableRelease, release)
-                } else {
-                    XCTAssertNil(store.availableRelease)
+            let initial = store(fixture, clock, version: version)
+            L10n.$languageOverride.withValue(language) {
+                XCTAssertEqual(initial.currentVersion, version)
+                XCTAssertNil(initial.settingsStatus)
+            }
+
+            await fixture.pause()
+            let checking = store(fixture, clock, version: version)
+            let pending = Task { await checking.checkManually() }
+            await fixture.waitUntilHeld()
+            L10n.$languageOverride.withValue(language) {
+                XCTAssertEqual(checking.settingsStatus, chinese ? "正在检查更新…" : "Checking for updates…")
+                XCTAssertFalse(checking.settingsStatus?.contains(version) ?? true)
+                XCTAssertFalse(checking.settingsStatus?.contains("GitHub") ?? true)
+            }
+            await fixture.release()
+            await pending.value
+
+            let upToDate = store(fixture, clock, version: "1.2.0")
+            await upToDate.checkManually()
+            L10n.$languageOverride.withValue(language) {
+                XCTAssertEqual(upToDate.settingsStatus, chinese ? "已是最新版本" : "You’re up to date")
+                XCTAssertFalse(upToDate.settingsStatus?.contains("1.2.0") ?? true)
+                XCTAssertFalse(upToDate.settingsStatus?.contains("GitHub") ?? true)
+            }
+
+            let available = store(fixture, clock, version: "1.1.0")
+            await available.checkManually()
+            L10n.$languageOverride.withValue(language) {
+                XCTAssertNotNil(available.availableRelease)
+                XCTAssertNil(available.settingsStatus)
+            }
+
+            for failure: UpdateFailure in [.network, .rateLimited(until: clock.date.addingTimeInterval(3_600))] {
+                await fixture.fail(failure)
+                let failed = store(fixture, clock, version: version)
+                await failed.checkManually()
+                L10n.$languageOverride.withValue(language) {
+                    XCTAssertEqual(failed.settingsStatus, chinese ? "暂时无法检查更新" : "Unable to check for updates right now")
+                    XCTAssertFalse(failed.settingsStatus?.contains(version) ?? true)
+                    XCTAssertFalse(failed.settingsStatus?.contains("GitHub") ?? true)
                 }
             }
-        }
-        XCTAssertEqual(UpdateStore.preview().currentVersion, bundledVersion)
-        XCTAssertEqual(UpdateStore.preview(.available, currentVersion: "2.7.9").availableRelease?.version, "2.7.10")
-        for version in ["unknown", "1.2.\(Int.max)"] {
-            XCTAssertNil(UpdateStore.preview(.available, currentVersion: version).availableRelease)
         }
     }
 
@@ -253,13 +250,6 @@ final class UpdateStoreTests: XCTestCase {
         XCTAssertEqual(invalid.result, .failed(.invalidData))
         let count = await fixture.count()
         XCTAssertEqual(count, 0)
-        for state in UpdateStore.PreviewState.allCases {
-            let preview = UpdateStore.preview(state)
-            let result = preview.result
-            await preview.checkAutomatically()
-            await preview.checkManually()
-            XCTAssertEqual(preview.result, result)
-        }
     }
 
     func testTimeoutIsShownOnlyForManualChecks() async {

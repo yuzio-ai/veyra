@@ -11,7 +11,6 @@ import sqlite3
 import subprocess
 import sys
 import tempfile
-import uuid
 
 
 SECRETS = ["private@example.invalid", "TEST_SECRET", "DATA_SECRET", "/private/account/path",
@@ -200,57 +199,26 @@ def run_language_cases(app):
     return len(cases)
 
 
-def run_revoked_native_lease_cases(app):
-    for mode in ('menu', 'layouts'):
-        for contents in (None, 'wrong-token'):
-            with fixture_directory('veyra-preview-lease-') as name:
-                directory = Path(name)
-                token = str(uuid.uuid4())
-                if contents is not None:
-                    (directory / 'active-lease').write_text(contents)
-                arguments = (['--preview-menu', 'multiple', '--show-menu', '--exit-after-menu-checks',
-                              '--exercise-menu-to', str(directory)] if mode == 'menu'
-                             else ['--render-previews', str(directory)])
-                result = run_diagnostic([str(app)] + arguments + ['--preview-lease', token], timeout=10)
-                assert result.returncode == 1, 'A revoked GUI fixture must exit before initializing the app'
-                assert result.stderr.strip() == 'GUI preview fixture lease is unavailable.'
-                receipt = json.loads((directory / 'process.json').read_text())
-                assert receipt['group'] == (diagnostics_group() or receipt['pid']) and receipt['token'] == token
-                assert not (directory / 'menu-check.json').exists()
-                assert not (directory / 'layouts.json').exists()
-    with fixture_directory('veyra-preview-lease-') as name:
-        removed = Path(name) / 'already-cleaned'
-        result = run_diagnostic([str(app), '--render-previews', str(removed), '--preview-lease', str(uuid.uuid4())],
-                                timeout=10)
-        assert result.returncode == 1
-        assert result.stderr.strip() == 'GUI preview fixture lease is unavailable.'
-        assert not removed.exists(), 'A delayed GUI fixture must not recreate a cleaned preview directory'
-    print('PASS diagnostics: revoked, replaced, and cleaned GUI launch leases')
-    return 5
-
-
 def run_unsupported_command_cases(app):
     removed_commands = [
         '--provider-credential', '--provider-credential-fixture', '--create-credential-fixture',
         '--create-denied-credential-fixture', '--delete-credential-fixture', '--lock-credential-fixture',
         '--create-model-catalog-fixture', '--render-provider-previews', '--unknown-command', '--preview-dsh-only',
+        '--render-previews', '--preview-menu', '--preview-focus-host', '--preview-lease',
+        '--capture-menu-to', '--exercise-menu-to',
     ]
     commands = [[command, 'PRIVATE_VALUE'] for command in removed_commands] + [
-        *[['--preview-menu', scenario] for scenario in ('dsh-only', 'dsh-idle', 'dsh-unknown', 'dsh-error')],
-        ['--render-previews', 'PRIVATE_VALUE', '--preview-dsh-only'],
-        ['--preview-menu', 'custom-model'], ['--preview-menu', 'PRIVATE_VALUE'],
-        ['--preview-menu', 'single', '--preview-appearance', 'PRIVATE_VALUE'],
-        ['--preview-menu', 'single', '--preview-menu', 'multiple'], ['--preview-settings-only'],
-        ['--exercise-menu-to', 'PRIVATE_VALUE'],
-        ['--render-previews', 'PRIVATE_VALUE', '--preview-menu', 'single'],
+        ['--show-menu'],
+        ['--show-panel'],
+        ['--preview-settings-only'],
+        ['--exercise-settings'],
+        ['--network'],
         ['--energy-benchmark', '--diagnose'],
         ['--energy-benchmark', '--show-panel'],
     ]
     with fixture_directory('veyra-unsupported-command-') as home:
         for arguments in commands:
-            # An invalid lease stops startup before NSApplication even if argument validation regresses.
-            isolated = ['--preview-lease', 'invalid-fixture-token',
-                        '-codexHome', home, '-codexExecutable', '/usr/bin/true']
+            isolated = ['-codexHome', home, '-codexExecutable', '/usr/bin/true']
             result = run_diagnostic([str(app)] + arguments + isolated, timeout=5, env=dict(os.environ, CODEX_HOME=home))
             assert result.returncode == 64, 'Unsupported command must exit before starting the application'
             assert result.stdout == '', 'Unsupported command must not write credential output'
@@ -277,9 +245,8 @@ def main():
     run_case(app, "success", None, network=False)
     run_case(app, "success", None, network=False, with_task=True)
     language_checks = run_language_cases(app)
-    lease_checks = run_revoked_native_lease_cases(app)
     argument_checks = run_unsupported_command_cases(app)
-    print(f"Passed {len(cases) + 2 + lease_checks + argument_checks} isolated app diagnostics checks and {language_checks} language checks")
+    print(f"Passed {len(cases) + 2 + argument_checks} isolated app diagnostics checks and {language_checks} language checks")
 
 
 if __name__ == "__main__":

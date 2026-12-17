@@ -339,23 +339,6 @@
         }
       }
     },
-    "%lld / %lld" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "%lld / %lld"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "%lld / %lld"
-          }
-        }
-      }
-    },
     "%lld main tasks" : {
       "comment" : "Confirmed or unconfirmed main tasks in a project heading; excludes subagents and ancestor placeholders.",
       "extractionState" : "manual",
@@ -3788,23 +3771,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "使用本机 Codex 登录信息，监控额度与任务。"
-          }
-        }
-      }
-    },
-    "Veyra Settings" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Veyra Settings"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Veyra 设置"
           }
         }
       }

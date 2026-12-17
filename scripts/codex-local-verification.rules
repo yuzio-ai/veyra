@@ -2,7 +2,7 @@
 # The installer verifies this file, then copies it to .codex/rules/local-verification.rules.
 # Rules trust this script's content; review changes to it before running outside the sandbox.
 prefix_rule(
-    pattern=["/usr/bin/python3", "-I", "-B", "/Users/zhubowen/Documents/yuzio-ai/veyra/scripts/verify_local.py", ["test", "release-build", "previews"]],
+    pattern=["/usr/bin/python3", "-I", "-B", "/Users/zhubowen/Documents/yuzio-ai/veyra/scripts/verify_local.py", ["test", "release-build"]],
     decision="allow",
     justification="Fixed Veyra verification with unsigned builds and isolated fixtures",
     match=[
@@ -10,8 +10,6 @@ prefix_rule(
         "/usr/bin/python3 -I -B /Users/zhubowen/Documents/yuzio-ai/veyra/scripts/verify_local.py test --only-testing VeyraTests/MonitorStoreTests",
         "/usr/bin/python3 -I -B /Users/zhubowen/Documents/yuzio-ai/veyra/scripts/verify_local.py test --only-testing VeyraTests/MonitorStoreTests --only-testing VeyraTests/CoreTests",
         "/usr/bin/python3 -I -B /Users/zhubowen/Documents/yuzio-ai/veyra/scripts/verify_local.py release-build",
-        "/usr/bin/python3 -I -B /Users/zhubowen/Documents/yuzio-ai/veyra/scripts/verify_local.py previews menu",
-        "/usr/bin/python3 -I -B /Users/zhubowen/Documents/yuzio-ai/veyra/scripts/verify_local.py previews settings",
     ],
     not_match=[
         "/usr/bin/python3 -I -B /Users/zhubowen/Documents/yuzio-ai/veyra/scripts/verify_local.py launch",

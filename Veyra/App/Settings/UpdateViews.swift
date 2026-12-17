@@ -41,12 +41,11 @@ struct UpdateSettingsSection: View {
 
 private struct UpdateStatusRow: View {
     @Bindable var updates: UpdateStore
-    @Environment(\.monitorReferenceDate) private var referenceDate
 
     var body: some View {
         VStack(alignment: .leading, spacing: SettingsLayout.labelSpacing) {
             TimelineView(.explicit([updates.nextManualCheckAt ?? .distantPast])) { context in
-                let date = referenceDate ?? context.date
+                let date = context.date
                 VStack(alignment: .leading, spacing: SettingsLayout.labelSpacing) {
                     SettingsActionRow {
                         Text("Current version \(updates.currentVersion)")

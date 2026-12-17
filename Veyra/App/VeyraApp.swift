@@ -9,18 +9,7 @@ enum VeyraApp {
             FileHandle.standardError.write(Data("Veyra: unsupported or incomplete command-line arguments.\n".utf8))
             exit(64)
         }
-        do { try Diagnostics.validatePreviewLease(options) }
-        catch {
-            FileHandle.standardError.write(Data("GUI preview fixture lease is unavailable.\n".utf8))
-            exit(1)
-        }
         let application = NSApplication.shared
-        if case .focusHost(let directory, let lease) = options.mode {
-            let host = KeyboardFocusFixtureHost(directory: directory, lease: lease)
-            application.delegate = host
-            withExtendedLifetime(host) { application.run() }
-            return
-        }
         let delegate = MonitorAppDelegate(options: options)
         application.delegate = delegate
         withExtendedLifetime(delegate) { application.run() }
@@ -29,7 +18,6 @@ enum VeyraApp {
 
 @MainActor
 final class MonitorAppDelegate: NSObject, NSApplicationDelegate {
-    private var previewWindow: NSWindow?
     private var settingsWindow: NSWindow?
     private var menuBar: MenuBarController?
     private lazy var shortcuts = ShortcutStore(registrar: CarbonHotKeyRegistrar(), defaults: allowsGlobalShortcut ? .standard : nil)
@@ -39,69 +27,32 @@ final class MonitorAppDelegate: NSObject, NSApplicationDelegate {
 
     init(options: AppArguments) {
         self.options = options
-        allowsGlobalShortcut = options.allowsShortcut && ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil
-        switch options.mode {
-        case .normal: updates = UpdateStore(defaults: .standard, networkEnabled: true)
-        case .menu(let scenario): updates = UpdateStore.preview(scenario == .updateAvailable ? .available : .idle)
-        default: updates = UpdateStore()
-        }
+        allowsGlobalShortcut = options.mode == .normal && ProcessInfo.processInfo.environment["XCTestConfigurationFilePath"] == nil
+        updates = UpdateStore(defaults: options.mode == .normal ? .standard : nil, networkEnabled: options.mode == .normal)
     }
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         NSApp.setActivationPolicy(.accessory)
-        var configuration = MenuBarController.Configuration()
-        switch options.mode {
-        case .diagnose:
+        #if DEBUG
+        if case .diagnose = options.mode {
             Diagnostics.run(network: options.network)
             return
-        case .render(let directory):
-            MonitorStore.shared.isPreview = true
-            PreviewSupport.render(to: directory, options: options)
-            return
-        case .focusHost: return // Runs with its own delegate.
-        case .menu(let scenario):
-            configuration = PreviewSupport.menuConfiguration(for: scenario, options: options)
-            if let appearance = configuration.appearance { NSApp.appearance = NSAppearance(named: appearance) }
-            PreviewSupport.configure(MonitorStore.shared, scenario: scenario)
-        case .normal:
-            MonitorStore.shared.start()
-            Task { await updates.checkAutomatically() }
-            let center = NSWorkspace.shared.notificationCenter
-            center.addObserver(self, selector: #selector(willSleep), name: NSWorkspace.willSleepNotification, object: nil)
-            center.addObserver(self, selector: #selector(didWake), name: NSWorkspace.didWakeNotification, object: nil)
         }
+        #endif
+        MonitorStore.shared.start()
+        Task { await updates.checkAutomatically() }
+        let center = NSWorkspace.shared.notificationCenter
+        center.addObserver(self, selector: #selector(willSleep), name: NSWorkspace.willSleepNotification, object: nil)
+        center.addObserver(self, selector: #selector(didWake), name: NSWorkspace.didWakeNotification, object: nil)
         configureMainMenu()
-        let controller = MenuBarController(store: MonitorStore.shared, updates: updates, configuration: configuration, openSettings: { [weak self] in
+        let controller = MenuBarController(store: MonitorStore.shared, updates: updates, openSettings: { [weak self] in
             self?.showSettings()
         })
         menuBar = controller
         shortcuts.onTrigger = { [weak self] in self?.menuBar?.toggle() }
         if allowsGlobalShortcut { shortcuts.start() }
-        if options.showMenu {
-            // Finish AppKit launch and attach the status button before the opt-in smoke test opens it.
-            Task { @MainActor [weak self] in
-                try? await Task.sleep(for: .milliseconds(250))
-                self?.menuBar?.show()
-            }
-        }
-        if let url = options.capture { Diagnostics.captureNextMenu(controller, to: url) }
-        if let url = options.exercise {
-            Diagnostics.exerciseNextMenu(controller, to: url, configuration: configuration, exitAfterChecks: options.exitAfterChecks)
-        }
-        // Developer smoke-test entry point; shows the exact menu content using live data.
-        if options.showPanel {
-            let view = NSHostingView(rootView: MonitorPanel(store: MonitorStore.shared, updates: updates, openSettings: { [weak self] in self?.showSettings() }))
-            let window = NSWindow(contentRect: NSRect(x: 0, y: 0, width: PanelSizing.width, height: 1),
-                                  styleMask: [.titled, .closable], backing: .buffered, defer: false)
-            window.title = "Veyra"
-            window.contentView = view
-            view.sizingOptions = [.intrinsicContentSize, .minSize, .maxSize]
-            window.setContentSize(view.fittingSize)
-            window.center(); window.makeKeyAndOrderFront(nil)
-            NSApp.activate(ignoringOtherApps: true)
-            previewWindow = window
-        }
     }
+
     @objc private func showSettings() {
         menuBar?.hide(restoringFocus: false)
         if settingsWindow == nil {
@@ -145,15 +96,18 @@ final class MonitorAppDelegate: NSObject, NSApplicationDelegate {
         shortcuts.stop()
         MonitorStore.shared.sleep()
     }
+
     @objc private func didWake(_ notification: Notification) {
         MonitorStore.shared.wake()
         if allowsGlobalShortcut { shortcuts.start() }
     }
+
     func applicationWillTerminate(_ notification: Notification) {
         NSWorkspace.shared.notificationCenter.removeObserver(self)
         shortcuts.stop()
         menuBar?.stop()
         MonitorStore.shared.stop()
     }
+
     func applicationShouldTerminateAfterLastWindowClosed(_ sender: NSApplication) -> Bool { false }
 }

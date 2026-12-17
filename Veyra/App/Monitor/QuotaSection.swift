@@ -74,7 +74,6 @@ struct QuotaSection: View {
 private struct QuotaWindowView: View {
     let window: QuotaWindow
     @Environment(\.locale) private var locale
-    @Environment(\.monitorReferenceDate) private var referenceDate
 
     var body: some View {
         HStack(spacing: 12) {
@@ -97,7 +96,7 @@ private struct QuotaWindowView: View {
         Group {
             if let reset = window.resetsAt {
                 MonitorTimeline(interval: 30) { now in
-                    Text(reset > (referenceDate ?? now) ? L10n.text("Resets \(reset.formatted(Date.FormatStyle(date: .abbreviated, time: .shortened).locale(locale)))") : L10n.text("Reset due · Awaiting update"))
+                    Text(reset > now ? L10n.text("Resets \(reset.formatted(Date.FormatStyle(date: .abbreviated, time: .shortened).locale(locale)))") : L10n.text("Reset due · Awaiting update"))
                 }
             } else {
                 Text("Reset time unavailable")

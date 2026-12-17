@@ -26,8 +26,6 @@ def main():
         (ENTRY + ['test', '--only-testing', 'VeyraTests/MonitorStoreTests',
                   '--only-testing', 'VeyraTests/CoreTests'], 'allow'),
         (ENTRY + ['release-build'], 'allow'),
-        (ENTRY + ['previews', 'menu'], 'allow'),
-        (ENTRY + ['previews', 'settings'], 'allow'),
         (ENTRY + ['launch'], 'prompt'),
         (ENTRY + ['ax-read', '123'], 'prompt'),
         (ENTRY + ['install-rules'], None),

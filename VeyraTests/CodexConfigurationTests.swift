@@ -41,7 +41,7 @@ final class CodexConfigurationTests: XCTestCase {
         let store = MonitorStore(defaults: defaults, inspectConfiguration: { _, _ in
             CodexConfigurationReport(location: location, state: .valid)
         }, validatePath: validate)
-        store.isPreview = true
+        store.sleep()
         return store
     }
 
@@ -129,7 +129,7 @@ final class CodexConfigurationTests: XCTestCase {
         let store = MonitorStore(defaults: defaults, inspectConfiguration: { _, _ in
             CodexConfigurationReport(location: CodexLocation(home: fixture.home, executable: nil), state: .notFound)
         })
-        store.isPreview = true
+        store.sleep()
         let result = await store.commitPath("", field: .home)
         XCTAssertEqual(result, .applied)
         XCTAssertEqual(store.configurationState, .notFound)
@@ -173,7 +173,7 @@ final class CodexConfigurationTests: XCTestCase {
             }
             return CodexConfigurationReport(location: location, state: .valid)
         })
-        store.isPreview = true
+        store.sleep()
         let old = Task { await store.detectConfiguration() }
         await gate.waitUntilHeld()
         XCTAssertEqual(store.configurationState, .detecting)

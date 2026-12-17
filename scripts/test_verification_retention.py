@@ -11,7 +11,6 @@ from tempfile import TemporaryDirectory
 import time
 import unittest
 from unittest.mock import patch
-import uuid
 
 
 spec = importlib.util.spec_from_file_location('verify_local', Path(__file__).with_name('verify_local.py'))
@@ -32,18 +31,6 @@ class VerificationRetentionTests(unittest.TestCase):
         directories.start()
         self.addCleanup(directories.stop)
 
-    def test_menu_starts_with_native_focus_checks_and_preserves_layout_scope(self):
-        def steps(*args):
-            options = verifier.arguments(['previews', *args])
-            return [name for name, _, _ in verifier.commands(options, self.output)]
-
-        native = steps('menu', '--native-only')
-        self.assertEqual(len(set(native)), 6)
-        self.assertTrue(all(name.startswith('native-menu-') for name in native))
-        self.assertEqual(steps('menu'), native + ['previews-en', 'previews-zh'])
-        self.assertEqual(steps('menu', '--language', 'zh'), native + ['previews-zh'])
-        self.assertEqual(steps('settings'), ['previews-en', 'previews-zh'])
-
     def test_prune_keeps_recent_runs_and_full_test_and_release_evidence(self):
         runs = [self.output / f'20261101T00000{index}Z-00000000' for index in range(7)]
         for path in runs:
@@ -51,8 +38,8 @@ class VerificationRetentionTests(unittest.TestCase):
             (path / 'result.json').write_text('{"status": "passed"}')
         full_test = verifier.stamp_path(json.dumps({'mode': 'test', 'only_testing': None}, sort_keys=True))
         release = verifier.stamp_path('release-build')
-        old_preview = verifier.stamp_path('old-preview')
-        for stamp, path in ((full_test, runs[0]), (release, runs[1]), (old_preview, runs[2])):
+        old_run = verifier.stamp_path('old-run')
+        for stamp, path in ((full_test, runs[0]), (release, runs[1]), (old_run, runs[2])):
             stamp.write_text(json.dumps({'output': str(path)}))
         manual = self.output / 'manual-evidence'
         manual.mkdir()
@@ -64,7 +51,7 @@ class VerificationRetentionTests(unittest.TestCase):
         self.assertEqual(set(self.output.iterdir()), {runs[0], runs[1], *runs[4:], manual, lookalike})
         self.assertTrue(full_test.exists())
         self.assertTrue(release.exists())
-        self.assertFalse(old_preview.exists())
+        self.assertFalse(old_run.exists())
 
     def test_prune_does_not_protect_uncommitted_or_failed_results(self):
         runs = [self.output / f'20261101T00000{index}Z-00000000' for index in range(5)]
@@ -83,32 +70,30 @@ class VerificationRetentionTests(unittest.TestCase):
         self.assertFalse(full_test.exists())
 
     @contextmanager
-    def mock_preview(self, after_preview=None):
+    def mock_test_run(self, after_run=None):
+        artifact = self.state / 'debug/Build/Products/Debug/VeyraTests.xctest'
+        artifact.parent.mkdir(parents=True, exist_ok=True)
+        artifact.write_text('xctest')
+
         def execute(name, command, timeout, output, env, *, lock_fd, log_directory=None):
             (log_directory or output).joinpath(name + '.log').write_text('fixture log')
-            if command == ['fake-preview']:
+            if command == ['fake-test']:
                 (Path(env['CODEX_HOME']) / 'temporary.sqlite').touch()
-                (output / 'en').mkdir()
-                (output / 'en/layouts.json').write_text('[{}]')
-                (output / 'en/preview.png').touch()
-                if after_preview is not None:
-                    after_preview(output)
+                if after_run is not None:
+                    after_run(output)
 
         with patch.multiple(verifier, source_digest=lambda: 'source', toolchain_digest=lambda env: 'toolchain',
                             cleanup_local_apps=lambda *args, **kwargs: None, execute=execute,
-                            commands=lambda options, output: [('preview', ['fake-preview'], 1)],
-                            validate_preview_versions=lambda directory: {'passed': [
-                                'single-page-settings', 'settings-overflow-scroll', 'return-commit',
-                                'focus-loss-commit', 'close-and-reopen', 'shortcut-recording']}):
-            yield verifier.arguments(['previews', 'settings', '--language', 'en'])
+                            commands=lambda options, output: [('test', ['fake-test'], 1)]):
+            yield verifier.arguments(['test'])
 
-    def run_preview(self, failure=None, *, expected_failure=None):
-        def after_preview(output):
+    def run_test_flow(self, failure=None, *, expected_failure=None):
+        def after_run(output):
             if failure is not None:
                 raise failure
 
         expected_failure = expected_failure or failure
-        with self.mock_preview(after_preview) as options:
+        with self.mock_test_run(after_run) as options:
             if expected_failure is not None:
                 with self.assertRaises(type(expected_failure)):
                     verifier.run(options)
@@ -119,31 +104,18 @@ class VerificationRetentionTests(unittest.TestCase):
         output, = self.output.iterdir()
         status = 'passed' if expected_failure is None else 'failed'
         self.assertEqual(json.loads((output / 'result.json').read_text())['status'], status)
-        self.assertTrue((output / 'en/preview.png').is_file())
-        self.assertTrue((output / 'preview.log').is_file())
-        self.assertFalse((output / 'fixture-codex-home').exists())
-        self.assertEqual(list((self.state / 'previews').iterdir()), [])
+        self.assertTrue((output / 'test.log').is_file())
+        self.assertEqual(list((self.state / 'tests').iterdir()), [])
         self.assertEqual(len(list(self.state.glob('success-*.json'))), int(expected_failure is None))
 
-    def test_success_publishes_preview_once_and_reuses_it(self):
-        self.run_preview()
+    def test_success_caches_test_once_and_reuses_it(self):
+        self.run_test_flow()
 
-    def test_failure_publishes_partial_evidence_and_removes_staging(self):
-        self.run_preview(RuntimeError('failed after writing a partial preview'))
+    def test_failure_records_failed_result_and_cleans_fixture_home(self):
+        self.run_test_flow(RuntimeError('failed test run'))
 
-    def test_interruption_publishes_partial_evidence_and_removes_staging(self):
-        self.run_preview(verifier.VerificationInterrupted(signal.SIGTERM))
-
-    def test_sigterm_during_preview_publication_fails_after_cleanup(self):
-        publish = verifier.publish_preview
-
-        def interrupt_publication(staging, evidence):
-            if staging.exists():
-                os.kill(os.getpid(), signal.SIGTERM)
-            publish(staging, evidence)
-
-        with patch.object(verifier, 'publish_preview', side_effect=interrupt_publication):
-            self.run_preview(expected_failure=verifier.VerificationInterrupted(signal.SIGTERM))
+    def test_interruption_records_failed_result_and_cleans_fixture_home(self):
+        self.run_test_flow(verifier.VerificationInterrupted(signal.SIGTERM))
 
     def test_sigterm_during_final_cleanup_invalidates_the_pass(self):
         prune = verifier.prune_evidence
@@ -153,67 +125,25 @@ class VerificationRetentionTests(unittest.TestCase):
             prune(output)
 
         with patch.object(verifier, 'prune_evidence', side_effect=interrupt_cleanup):
-            self.run_preview(expected_failure=verifier.VerificationInterrupted(signal.SIGTERM))
+            self.run_test_flow(expected_failure=verifier.VerificationInterrupted(signal.SIGTERM))
 
-    def test_next_invocation_cleans_staging_after_a_hard_kill(self):
-        staging = self.state / 'previews/20261101T000000Z-00000000'
+    def test_next_invocation_cleans_test_fixtures_after_a_hard_kill(self):
+        abandoned = self.state / 'tests/20261101T000000Z-00000000'
         pid = os.fork()
         if pid == 0:
             try:
                 with verifier.lock():
-                    (staging / 'fixture-codex-home').mkdir(parents=True)
-                    (staging / 'fixture-codex-home/temporary.sqlite').touch()
+                    abandoned.mkdir(parents=True)
+                    (abandoned / 'temporary.sqlite').touch()
                     os.kill(os.getpid(), signal.SIGKILL)
             finally:
                 os._exit(1)
         self.assertEqual(os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]), -signal.SIGKILL)
-        self.assertTrue((staging / 'fixture-codex-home/temporary.sqlite').exists())
+        self.assertTrue((abandoned / 'temporary.sqlite').exists())
 
-        self.run_preview()
+        self.run_test_flow()
 
-        self.assertFalse(staging.exists())
-
-    def test_recovery_revokes_native_and_focus_host_leases_before_deleting(self):
-        staging = self.state / 'previews/20261101T000000Z-00000000'
-        menu = staging / 'en/native-light'
-        focus_host = menu / 'focus-host'
-        focus_host.mkdir(parents=True)
-        token = str(uuid.uuid4())
-        (menu / 'active-lease').write_text(token)
-        (focus_host / 'process.json').write_text(json.dumps({'token': token}))
-        manual = staging.parent / 'manual'
-        manual.mkdir()
-        lookalike = staging.parent / '20261101T000001Z-00000000'
-        lookalike.symlink_to(manual, target_is_directory=True)
-
-        with patch.object(verifier, 'stop_preview_fixture') as stop:
-            verifier.recover_preview_staging()
-
-        self.assertEqual([call.args[0] for call in stop.call_args_list], [focus_host, menu])
-        self.assertTrue(all(len(call.args) == 2 for call in stop.call_args_list))
-        self.assertFalse(staging.exists())
-        self.assertTrue(manual.is_dir())
-        self.assertTrue(lookalike.is_symlink())
-
-    def test_recovery_never_signals_a_reused_pid_with_different_arguments(self):
-        staging = self.state / 'previews/20261101T000000Z-00000000'
-        fixture = staging / 'en'
-        fixture.mkdir(parents=True)
-        token = str(uuid.uuid4())
-        pid = 123
-        executable = verifier.binary('Debug')
-        (fixture / 'active-lease').write_text(token)
-        (fixture / 'process.json').write_text(json.dumps({'token': token, 'pid': pid, 'group': pid}))
-        arguments = subprocess.CompletedProcess([], 0, stdout=f'{executable} --render-previews other-directory')
-        with patch.object(verifier.os, 'getpgid', return_value=pid), \
-             patch.object(verifier, 'executable_path', return_value=executable), \
-             patch.object(verifier.time, 'monotonic', side_effect=[0, 2]), \
-             patch.object(verifier.subprocess, 'run', return_value=arguments), \
-             patch.object(verifier.os, 'killpg') as kill:
-            verifier.recover_preview_staging()
-
-        kill.assert_not_called()
-        self.assertFalse(staging.exists())
+        self.assertFalse(abandoned.exists())
 
     def test_worker_keeps_lock_and_obeys_timeout_after_runner_hard_kill(self):
         output = self.output / '20261101T000000Z-00000000'
@@ -264,8 +194,8 @@ class VerificationRetentionTests(unittest.TestCase):
                 os.kill(runner, signal.SIGKILL)
                 os.waitpid(runner, 0)
 
-        self.run_preview_for_existing_output()
-        self.assertFalse(fixture.exists())
+        with self.mock_test_run() as options:
+            self.assertEqual(verifier.run(options), 0)
 
     def test_supervisor_reaps_worker_when_asked_to_stop(self):
         ready = self.state / 'worker-ready'
@@ -352,44 +282,8 @@ class VerificationRetentionTests(unittest.TestCase):
                 os.kill(runner, signal.SIGKILL)
                 os.waitpid(runner, 0)
 
-    def run_preview_for_existing_output(self):
-        with self.mock_preview() as options:
-            self.assertEqual(verifier.run(options), 0)
-
-    def test_empty_abandoned_lease_without_receipt_is_removed_before_verification(self):
-        staging = self.state / 'previews/20261101T000000Z-00000000'
-        fixture = staging / 'en'
-        fixture.mkdir(parents=True)
-        (fixture / 'active-lease').touch()
-        (fixture / 'active-lease.tmp').write_text('partial lease')
-
-        self.run_preview()
-
-        self.assertFalse(staging.exists())
-
-    def test_failed_fixture_stop_keeps_receipt_for_the_next_run(self):
-        token = str(uuid.uuid4())
-
-        def leave_receipt(staging):
-            (staging / 'en/process.json').write_text(json.dumps({'token': token, 'pid': 123, 'group': 123}))
-            raise RuntimeError('fixture stop failed')
-
-        with self.mock_preview(leave_receipt) as options:
-            with patch.object(verifier, 'stop_preview_fixture', side_effect=RuntimeError('fixture still unverified')):
-                with self.assertRaisesRegex(RuntimeError, 'fixture still unverified'):
-                    verifier.run(options)
-        staging, = (self.state / 'previews').iterdir()
-        self.assertTrue((staging / 'en/process.json').exists())
-        evidence, = self.output.iterdir()
-        self.assertEqual(json.loads((evidence / 'result.json').read_text())['status'], 'failed')
-
-        with patch.object(verifier.os, 'getpgid', side_effect=ProcessLookupError):
-            self.run_preview_for_existing_output()
-
-        self.assertFalse(staging.exists())
-
     def test_hard_kill_during_pruning_leaves_no_reusable_pass(self):
-        with self.mock_preview() as options:
+        with self.mock_test_run() as options:
             runner = os.fork()
             if runner == 0:
                 try:

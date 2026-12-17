@@ -47,7 +47,6 @@ final class MonitorStore {
     @ObservationIgnored private var previouslyHadCodexServices = false
     var taskReadState: TaskSourceReadState = .detecting
     private(set) var codexServicesAvailable = false
-    var isPreview = false
     @ObservationIgnored private let resolveLocation: @Sendable (String, String) -> CodexLocation
     @ObservationIgnored private let inspectServices: @Sendable (CodexLocation) -> Bool
 
@@ -101,8 +100,7 @@ final class MonitorStore {
         previouslyHadCodexServices = codexServicesAvailable
     }
     var location: CodexLocation { resolveLocation(homePath, executablePath) }
-    var showsQuota: Bool { isPreview ? previewCodexServicesAvailable : codexServicesAvailable }
-    var previewCodexServicesAvailable = true
+    var showsQuota: Bool { codexServicesAvailable }
     /// Task health is independent of the executable paths used for online quota.
     var hasSourceWarning: Bool { taskError != nil || taskWarning != nil }
     var taskSourceWarningSummary: String? {
@@ -129,7 +127,6 @@ final class MonitorStore {
     }
 
     func start() {
-        guard !isPreview else { return }
         lifecycleRevision += 1
         suspended = false
         automaticQuotaEnabled = true
@@ -144,7 +141,6 @@ final class MonitorStore {
     func setPanelVisible(_ visible: Bool) {
         guard panelVisible != visible else { return }
         panelVisible = visible
-        guard !isPreview else { return }
         scheduler.update(panelVisible: visible, hasRunningTasks: runningCount > 0)
     }
     func sleep() { suspended = true; stop() }
@@ -152,13 +148,13 @@ final class MonitorStore {
 
     /// Refresh local activity; the independent quota schedule never blocks task reads.
     func refreshAll() async {
-        guard !isPreview, !suspended else { return }
+        guard !suspended else { return }
         tasksBusy = true
         await scheduler.refreshNow()
         tasksBusy = false
     }
     func calibrateQuota() async {
-        guard !isPreview, !suspended else { return }
+        guard !suspended else { return }
         let location = location
         refreshServiceAvailability()
         guard showsQuota else { return }
@@ -267,7 +263,7 @@ final class MonitorStore {
     }
 
     private func scheduleQuotaRefresh() {
-        guard automaticQuotaEnabled, !suspended, !isPreview, showsQuota, !quotaBusy else {
+        guard automaticQuotaEnabled, !suspended, showsQuota, !quotaBusy else {
             cancelQuotaWait()
             return
         }

@@ -30,27 +30,12 @@ extension EnvironmentValues {
 final class TaskInfoPresenter: NSObject, NSPopoverDelegate {
     private var popover: NSPopover?
     private weak var anchor: TaskInfoNativeButton?
-    private(set) var content: TaskInfoContent?
+    private var content: TaskInfoContent?
     private var openedWithKeyboardFocus = false
     private var keyMonitor: Any?
     private var windowObserver: NSObjectProtocol?
     private(set) var shownIdentifier: String?
     var window: NSWindow? { popover?.contentViewController?.view.window }
-    var contentController: NSViewController? { popover?.contentViewController }
-
-    /// Opaque fixture rendering of the same text body; this is layout evidence,
-    /// not a screenshot of the compositor's native popover material.
-    func saveContentPreview(to destination: URL) throws {
-        guard let content else { throw CocoaError(.fileWriteUnknown) }
-        let renderer = ImageRenderer(content: TaskInfoBody(content: content).frame(width: 268).padding(16)
-            .background(Color(nsColor: .windowBackgroundColor)))
-        renderer.scale = 2
-        guard let image = renderer.cgImage,
-              let png = NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:]) else {
-            throw CocoaError(.fileWriteUnknown)
-        }
-        try png.write(to: destination)
-    }
 
     func toggle(from button: TaskInfoNativeButton, identifier: String, content: TaskInfoContent) {
         button.clearTransientHighlight()
