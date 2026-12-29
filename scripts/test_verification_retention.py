@@ -75,8 +75,8 @@ class VerificationRetentionTests(unittest.TestCase):
         artifact.parent.mkdir(parents=True, exist_ok=True)
         artifact.write_text('xctest')
 
-        def execute(name, command, timeout, output, env, *, lock_fd, log_directory=None):
-            (log_directory or output).joinpath(name + '.log').write_text('fixture log')
+        def execute(name, command, timeout, output, env, *, lock_fd):
+            output.joinpath(name + '.log').write_text('fixture log')
             if command == ['fake-test']:
                 (Path(env['CODEX_HOME']) / 'temporary.sqlite').touch()
                 if after_run is not None:
@@ -110,6 +110,32 @@ class VerificationRetentionTests(unittest.TestCase):
 
     def test_success_caches_test_once_and_reuses_it(self):
         self.run_test_flow()
+
+    def test_app_cleanup_on_success_cache_hit_and_failure(self):
+        tests = self.state / 'debug/Build/Products/Debug/VeyraTests.xctest'
+        release = verifier.app('Release')
+        for artifact in (tests, release):
+            artifact.parent.mkdir(parents=True, exist_ok=True)
+            artifact.write_text('fixture')
+
+        remove = ['remove', str(verifier.app('Debug'))]
+        unregister = ['unregister', str(release)]
+        for mode, expected in [('test', [remove, unregister]), ('release-build', [unregister])]:
+            with self.subTest(mode=mode), patch.multiple(
+                verifier, source_digest=lambda: 'source', toolchain_digest=lambda env: 'toolchain',
+                commands=lambda options, output: [('fixture', ['build'], 1)]
+            ), patch.object(verifier, 'run_worker', return_value=0) as worker:
+                options = verifier.arguments([mode])
+                self.assertEqual(verifier.run(options), 0)
+                self.assertEqual(verifier.run(options), 0)
+                self.assertEqual([call.args[0][-2:] for call in worker.call_args_list],
+                                 [['build'], *expected, *expected])
+
+                worker.reset_mock()
+                worker.side_effect = lambda command, *args, **kwargs: 1 if command == ['build'] else 0
+                with self.assertRaisesRegex(RuntimeError, 'fixture exited 1'):
+                    verifier.run(verifier.arguments([mode, '--force']))
+                self.assertEqual([call.args[0][-2:] for call in worker.call_args_list], [['build'], *expected])
 
     def test_failure_records_failed_result_and_cleans_fixture_home(self):
         self.run_test_flow(RuntimeError('failed test run'))

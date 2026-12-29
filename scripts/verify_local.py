@@ -230,10 +230,9 @@ def prune_evidence(current):
 
 
 @contextmanager
-def lock(directory=None):
-    directory = STATE if directory is None else directory
-    directory.mkdir(parents=True, exist_ok=True)
-    with (directory / 'verification.lock').open('a') as handle:
+def lock():
+    STATE.mkdir(parents=True, exist_ok=True)
+    with (STATE / 'verification.lock').open('a') as handle:
         try:
             fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
@@ -290,8 +289,8 @@ def commands(options, output):
                          str(app('Debug')), str(app('Release'))], 60)]
 
 
-def execute(name, command, timeout, output, env, *, lock_fd, log_directory=None):
-    log = (log_directory or output) / (name + '.log')
+def execute(name, command, timeout, output, env, *, lock_fd):
+    log = output / (name + '.log')
     print(f'RUN {name}: {log}', flush=True)
     with log.open('wb') as handle:
         code = run_worker(command, timeout, lock_fd, env=env, stdout=handle, stderr=subprocess.STDOUT)
@@ -399,7 +398,7 @@ def run(options):
                     # Preserve the user's explicit home without forwarding other account variables.
                     env['CODEX_HOME'] = os.environ['CODEX_HOME']
                 for name, command, timeout in plan:
-                    execute(name, command, timeout, output, env, lock_fd=lock_fd, log_directory=output)
+                    execute(name, command, timeout, output, env, lock_fd=lock_fd)
                 if source_digest() != source or toolchain_digest(environment()) != toolchain:
                     raise RuntimeError('Inputs changed during verification; result is inconclusive and will not be reused')
             with finish_worker_cleanup():

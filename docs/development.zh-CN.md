@@ -47,7 +47,14 @@ VEYRA_DERIVED_DATA_PATH=/tmp/veyra-tests ./scripts/test.sh
 
 ### 应用副本回收
 
-`build.sh` 在退出时撤销本次构建产物的 LaunchServices 登记（传入 `--clean` 时同时删除构建产物）。`test.sh` 在退出时撤销登记并删除测试产生的 `Debug/Veyra.app`。固定验证入口在成功、失败和复用证据时也会自动删除临时 `Debug/Veyra.app`，并撤销 `Release` 缓存登记，仅保留验证日志与中间编译缓存。`verify_release_app.sh` 退出时撤销导出副本和 Veyra 发布归档的登记；归档及 ZIP 文件保持原样，`/Applications` 和 `~/Applications` 中的安装版保留登记。清理或撤销登记失败会使命令失败，不会成为新的成功验证证据。
+`build.sh` 在退出时撤销本次构建产物的 LaunchServices 登记，传入 `--clean` 时同时删除构建产物。`test.sh` 在退出时撤销登记并删除测试产生的 `Debug/Veyra.app`。
+
+固定验证入口 `verify_local.py` 在执行结束（成功或失败）和复用成功证据时，按模式清理应用副本。
+
+- `test` 删除临时的 `Debug/Veyra.app`，并撤销缓存的 `Release/Veyra.app` 登记。
+- `release-build` 只撤销 `Release/Veyra.app` 登记，保留应用副本供 `launch` 验证后启动。此模式不会删除此前遗留的 Debug 副本。
+
+`verify_release_app.sh` 退出时撤销导出副本和 Veyra 发布归档的登记。归档及 ZIP 文件保持原样，`/Applications` 和 `~/Applications` 中的安装版保留登记。清理或撤销登记失败会使命令失败，不会成为新的成功验证证据。
 
 旧构建目录、验收解压副本和工作树测试缓存可用以下命令集中回收。第一条只列出计划，第二条实际执行并在 `build/app-cleanup/` 保存路径与操作报告：
 
@@ -144,7 +151,7 @@ Debug 构建保留只读命令行诊断模式（Release 构建在初始化 `NSAp
 - 本地任务读取、父子任务家族、状态合并、进程证据、只读 SQLite；
 - 单次调用 `AppServerClient` 的 RPC 握手、断管错误分类与下一次请求恢复、超时与隐私边界；
 - `CodexSettingsStore` 路径校验与并发版本控制、`ShortcutStore`、`UpdateStore`、面板与设置窗口尺寸及双语本地化一致性；
-- 隔离诊断与启动前拒绝测试（验证已移除命令和 Release `--diagnose` 均以退出码 `64` 退出、无输出且不启动界面）。
+- Debug 应用的隔离诊断与启动前拒绝测试。已移除的命令和不支持的参数返回退出码 64，标准输出为空，标准错误只含固定提示。该测试不运行 Release 应用。
 
 界面与原生材质（浅色、深色、减少透明度、增加对比度、长列表滚动、弹窗动态收缩、键盘焦点和 VoiceOver）通过打开实际构建的菜单栏应用人工检查（可使用 `verify_local.py launch` 或 `open 'build/Build/Products/Release/Veyra.app'`）。状态栏优先展示 Codex 同组的最多两个额度窗口，按周期从短到长排列（五小时额度在左、周额度在右），数字与弧线按各窗口余量独立配色。
 
