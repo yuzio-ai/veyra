@@ -66,7 +66,7 @@ struct TaskContextUsageView: View {
 private struct TaskHistoryDetailsSection: View {
     private struct Request: Equatable {
         let taskID: String
-        let source: TaskHistorySource?
+        let source: TaskHistorySource
         let tokens: TokenUsage
         let model: String?
         let updatedAt: Date
@@ -91,20 +91,18 @@ private struct TaskHistoryDetailsSection: View {
         let request = Request(taskID: task.id, source: task.historySource, tokens: task.tokens,
                               model: task.model, updatedAt: task.updatedAt,
                               rolloutModifiedAt: task.rolloutModifiedAt, active: active)
-        let missingUsageCost = request.source == nil ? TaskAPICostEstimate(issues: [.missingUsage]) : nil
         let previous = loaded.flatMap { request.matchesSource($0.request) ? $0.value : nil }
         let details: TaskHistoryDetails? = switch request.source {
         case .codex: loaded?.request == request ? loaded?.value : nil
         case .unreadable: Self.unreadable
-        case nil: nil
         }
         let displayed = details ?? previous
-        let updating = request.source != nil && details == nil && previous != nil
+        let updating = details == nil && previous != nil
 
         Group {
             TaskAPICostView(taskID: task.id,
-                            estimate: missingUsageCost ?? details?.cost,
-                            displayedEstimate: missingUsageCost ?? displayed?.cost,
+                            estimate: details?.cost,
+                            displayedEstimate: displayed?.cost,
                             isUpdating: updating)
             TaskSessionStatisticsView(taskID: task.id,
                                       statistics: details?.statistics,
@@ -228,7 +226,7 @@ private struct TaskTokenSummaryLabel: View {
                 Text(DisplayFormat.tokens(tokens.total.flatMap { $0 >= 0 ? $0 : nil }))
                     .font(.system(size: 14, weight: .medium)).monospacedDigit().fixedSize()
                 if !stacked {
-                    Text("·").foregroundStyle(.tertiary)
+                    Text(verbatim: "·").foregroundStyle(.tertiary)
                     Text(TaskTokenText.cacheHit(tokens)).font(.system(size: 11))
                         .foregroundStyle(.secondary).monospacedDigit().fixedSize()
                 }

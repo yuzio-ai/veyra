@@ -1,6 +1,6 @@
 import Foundation
 
-/// Installation absence is normal; failed reads belong to the affected source only.
+/// Distinguish missing local data from a failed read.
 enum TaskSourceReadState: Sendable, Equatable {
     case detecting, notFound, available, failed
 }
@@ -258,19 +258,7 @@ struct TokenUsage: Equatable, Sendable {
 
 enum TaskActivity: String, Sendable { case running, unknown }
 
-enum TaskSource: Sendable {
-    case cli, desktop, subtask
-
-    var label: String {
-        switch self {
-        case .cli: "Codex CLI"
-        case .desktop: "Codex"
-        case .subtask: L10n.text("Subtask")
-        }
-    }
-}
-
-/// Recorded session identity is separate from the source used for project assignment.
+/// Identifies the session's client for the source badge and its description.
 enum TaskOrigin: Equatable, Sendable {
     case desktop, cli, exec, ide, work, unknown
 
@@ -319,7 +307,7 @@ struct TaskSnapshot: Identifiable, Equatable, Sendable {
     let id: String
     let title: String
     let model: String?
-    let source: TaskSource
+    let recordedOrigin: TaskOrigin
     let parentID: String?
     let startedAt: Date?
     let updatedAt: Date
@@ -329,16 +317,9 @@ struct TaskSnapshot: Identifiable, Equatable, Sendable {
     var agentNickname: String?
     var agentRole: String?
     var progress: TaskProgress?
-    var workingDirectory: String?
-    var projectID: String?
-    var projectAssignment: TaskProjectAssignment = .unavailable
-    var historySource: TaskHistorySource?
+    let historySource: TaskHistorySource
     var contextUsage: ContextWindowUsage?
     var rolloutModifiedAt: Date?
-    var recordedOrigin: TaskOrigin?
-    var sourceLabel: String { recordedOrigin?.label ?? source.label }
-    /// The source badge uses this description for its tooltip and accessibility label.
-    var sourceDetail: String { recordedOrigin?.detail ?? source.label }
 }
 
 struct TaskReadMetrics: Equatable, Sendable {
@@ -346,14 +327,12 @@ struct TaskReadMetrics: Equatable, Sendable {
     var historyQueries = 0
     var rolloutBytes = 0
     var rolloutOpens = 0
-    var processCollections = 0
 }
 
 struct TaskReadResult: Sendable {
     let tasks: [TaskSnapshot]
     let fetchedAt: Date
     let warning: TaskReadWarning?
-    var stateDatabase: URL?
     var metrics = TaskReadMetrics()
     var ancestors: [TaskReference] = []
 }

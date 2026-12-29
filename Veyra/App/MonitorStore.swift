@@ -13,14 +13,15 @@ final class MonitorStore {
         }
     }
     var taskAncestors: [TaskReference] = [] { didSet { cachedList = nil } }
+    private var projectsByThread: [String: TaskProject] = [:] { didSet { cachedList = nil } }
     private(set) var runningCount = 0
     @ObservationIgnored private var cachedList: TaskListPresentation?
 
     var taskList: TaskListPresentation {
-        // Observe both inputs even on cache hits. Background polling needs only the count.
-        let tasks = tasks, ancestors = taskAncestors
+        // Observe all inputs even on cache hits. Background polling needs only the count.
+        let tasks = tasks, ancestors = taskAncestors, projects = projectsByThread
         if let cachedList { return cachedList }
-        let list = TaskListPresentation(tasks: tasks, ancestors: ancestors)
+        let list = TaskListPresentation(tasks: tasks, ancestors: ancestors, projectsByThread: projects)
         cachedList = list
         return list
     }
@@ -59,7 +60,7 @@ final class MonitorStore {
     @ObservationIgnored private var authStamp: String?
     @ObservationIgnored private var suspended = false
     @ObservationIgnored private var attemptedLocalRead = false
-    @ObservationIgnored private let projectResolver = TaskProjectResolver()
+    @ObservationIgnored private let projectReader = TaskProjectContextReader()
     @ObservationIgnored private let readLocal: @Sendable (URL) async throws -> TaskReadResult
     @ObservationIgnored private let fetchQuota: @Sendable (CodexLocation) async -> QuotaRefresh
     @ObservationIgnored private let now: @MainActor () -> Date
@@ -183,7 +184,6 @@ final class MonitorStore {
     private func refreshLocal() async {
         let version = revision, location = location
         let input: [TaskSnapshot], ancestors: [TaskReference]
-        var stateDatabase: URL?
         guard !suspended else { return }
         refreshServiceAvailability()
         if !attemptedLocalRead { tasksBusy = true; attemptedLocalRead = true }
@@ -191,7 +191,6 @@ final class MonitorStore {
         do {
             let result = try await readLocal(location.home)
             guard version == revision else { return }
-            stateDatabase = result.stateDatabase
             input = result.tasks
             ancestors = result.ancestors
             tasksUpdatedAt = result.fetchedAt
@@ -210,18 +209,17 @@ final class MonitorStore {
             if taskReadState != state { taskReadState = state }
             if taskError != message { taskError = message }
             if taskWarning != nil { taskWarning = nil }
-            // The resolver overwrites every assignment, including cached ancestors.
             ancestors = taskAncestors
             input = tasks.map { task in
                 var copy = task; copy.activity = .unknown
                 return copy
             }
         }
-        let resolved = await projectResolver.resolve(tasks: input, ancestors: ancestors, home: location.home,
-                                                     stateDatabase: stateDatabase)
+        let projects = await projectReader.read(home: location.home, tasks: input, ancestors: ancestors)
         guard version == revision else { return }
-        if taskAncestors != resolved.ancestors { taskAncestors = resolved.ancestors }
-        if tasks != resolved.tasks { tasks = resolved.tasks }
+        if projectsByThread != projects { projectsByThread = projects }
+        if taskAncestors != ancestors { taskAncestors = ancestors }
+        if tasks != input { tasks = input }
         if tasksBusy { tasksBusy = false }
         scheduler.update(panelVisible: panelVisible, hasRunningTasks: runningCount > 0)
         scheduleQuotaRefresh()
@@ -297,6 +295,7 @@ final class MonitorStore {
         tasksUpdatedAt = nil
         taskError = nil; taskWarning = nil; taskReadState = .detecting
         taskAncestors = []
+        projectsByThread = [:]
         quotaBusy = false; tasksBusy = false
         refreshServiceAvailability()
         attemptedLocalRead = false

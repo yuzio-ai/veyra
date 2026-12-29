@@ -422,8 +422,9 @@ final class MonitorStoreTests: XCTestCase {
     }
 
     private nonisolated static func codexTask(id: String = "cx-1") -> TaskSnapshot {
-        TaskSnapshot(id: id, title: "Codex task", model: nil, source: .desktop, parentID: nil,
-                     startedAt: nil, updatedAt: .distantPast, tokens: TokenUsage(), activity: .running)
+        TaskSnapshot(id: id, title: "Codex task", model: nil, recordedOrigin: .desktop, parentID: nil,
+                     startedAt: nil, updatedAt: .distantPast, tokens: TokenUsage(), activity: .running,
+                     historySource: .unreadable)
     }
     func testCodexFailureMarksCachedTasksUncertainAndRecoveryRestoresRunning() async throws {
         let folder = try SQLiteFixture(), fixture = MonitorFixture(), fail = Flag()

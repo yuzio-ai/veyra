@@ -161,7 +161,6 @@ enum TaskAPICostText {
     }
 
     private static func value(_ amount: Decimal, digits: Int = 3) -> String {
-        if amount > 0 && amount < Decimal(string: "0.001")! { return "< US$0.001" }
         let formatter = NumberFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
         formatter.numberStyle = .decimal

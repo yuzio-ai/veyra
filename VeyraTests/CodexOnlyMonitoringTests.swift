@@ -12,9 +12,9 @@ final class CodexOnlyMonitoringTests: XCTestCase {
     }
 
     private nonisolated static var task: TaskSnapshot {
-        TaskSnapshot(id: "fixture", title: "Task", model: "another-provider-model", source: .cli,
+        TaskSnapshot(id: "fixture", title: "Task", model: "another-provider-model", recordedOrigin: .cli,
                      parentID: nil, startedAt: .distantPast, updatedAt: .distantPast,
-                     tokens: TokenUsage(), activity: .running)
+                     tokens: TokenUsage(), activity: .running, historySource: .unreadable)
     }
 
     func testTaskAndQuotaCapabilitiesRemainIndependent() async throws {

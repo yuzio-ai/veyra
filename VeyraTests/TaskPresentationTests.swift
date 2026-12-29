@@ -3,9 +3,9 @@ import Foundation
 
 final class TaskPresentationTests: XCTestCase {
     private func task(_ id: String, parent: String? = nil, activity: TaskActivity = .running) -> TaskSnapshot {
-        TaskSnapshot(id: id, title: id, model: nil, source: parent == nil ? .desktop : .subtask,
+        TaskSnapshot(id: id, title: id, model: nil, recordedOrigin: .desktop,
                      parentID: parent, startedAt: nil, updatedAt: .distantPast,
-                     tokens: TokenUsage(total: 100), activity: activity)
+                     tokens: TokenUsage(total: 100), activity: activity, historySource: .unreadable)
     }
 
     func testFamilyIncludesSiblingsAndDescendantsInInputOrderWithoutSummingTokens() {

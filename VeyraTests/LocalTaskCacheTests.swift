@@ -100,9 +100,9 @@ final class LocalTaskCacheTests: XCTestCase {
                 return try JSONValue.decode(data)
             }
         }
-        XCTAssertEqual(make("cli").taskSource, .cli)
-        XCTAssertEqual(make("exec").taskSource, .cli)
-        XCTAssertEqual(make("").taskSource, .desktop)
+        for source in ["cli", "exec", ""] {
+            XCTAssertNil(make(source).parentID)
+        }
         XCTAssertTrue(make("{}", model: "codex-auto-review").isInternal)
         XCTAssertEqual(calls, 0)
         var child = make(#"{"subagent":{"thread_spawn":{"parent_thread_id":"parent","agent_path":"/root/read","agent_nickname":"Ada","agent_role":"reader"}}}"#)
@@ -110,7 +110,6 @@ final class LocalTaskCacheTests: XCTestCase {
         XCTAssertEqual(child.agentPath, "/root/read")
         XCTAssertEqual(child.agentNickname, "Ada")
         XCTAssertEqual(child.agentRole, "reader")
-        XCTAssertEqual(child.taskSource, .subtask)
         XCTAssertFalse(child.isInternal)
         child.storedAgentNickname = " DB "
         child.storedAgentRole = " "
@@ -188,7 +187,8 @@ final class LocalTaskCacheTests: XCTestCase {
         let tasks = Dictionary(uniqueKeysWithValues: result.tasks.map { ($0.id, $0) })
         XCTAssertEqual(tasks["cli"]?.recordedOrigin, .cli)
         XCTAssertEqual(tasks["desktop"]?.recordedOrigin, .desktop)
-        XCTAssertEqual(tasks["cli"]?.source, .desktop, "Display identity must not change project assignment")
+        XCTAssertEqual(tasks["cli"]?.recordedOrigin.label, "Codex CLI")
+        XCTAssertEqual(tasks["desktop"]?.recordedOrigin.label, "Codex Desktop")
     }
 
     func testMissingDatabaseOriginReadsActiveSessionHeaderAndCachesIt() async throws {
@@ -212,10 +212,10 @@ final class LocalTaskCacheTests: XCTestCase {
         let updated = try await reader.fetch(home: fixture.home)
         let task = try XCTUnwrap(updated.tasks.first)
         XCTAssertEqual(task.recordedOrigin, .unknown, "An unrecognized database origin still takes precedence over the session header")
-        XCTAssertEqual(task.sourceLabel, "Codex")
-        XCTAssertEqual(task.sourceDetail, TaskOrigin.unknown.detail)
+        XCTAssertEqual(task.recordedOrigin.label, "Codex")
+        XCTAssertEqual(task.recordedOrigin.detail, TaskOrigin.unknown.detail)
         XCTAssertEqual(task.activity, .running)
-        XCTAssertEqual(task.source, first.tasks.first?.source)
+        XCTAssertEqual(task.parentID, first.tasks.first?.parentID)
     }
 
     func testDatabaseDiscoveryPrefersRootPerDatabaseAndRescansOnEachRefresh() throws {
@@ -293,7 +293,7 @@ final class LocalTaskCacheTests: XCTestCase {
         XCTAssertEqual(first.tasks[0].title, "ios phone auth r2 review")
         XCTAssertEqual(first.tasks[0].agentRole, "reviewer")
         XCTAssertEqual(first.tasks[0].progress?.text, "正在检查认证边界")
-        XCTAssertEqual(first.ancestors, [TaskReference(id: "parent", title: "归档父任务", parentID: nil, source: .cli)])
+        XCTAssertEqual(first.ancestors, [TaskReference(id: "parent", title: "归档父任务", parentID: nil)])
         let cached = try await reader.fetch(home: fixture.home)
         XCTAssertEqual(cached.metrics.metadataQueries, 0)
         XCTAssertEqual(cached.metrics.rolloutBytes, 0)
@@ -604,7 +604,14 @@ final class LocalTaskCacheTests: XCTestCase {
         let restored = try await reader.fetch(home: fixture.home)
         XCTAssertNil(restored.warning)
         XCTAssertEqual(restored.metrics.metadataQueries, 0)
-        XCTAssertEqual(restored.tasks.first?.historySource, .codex(try RolloutFile.physicalURL(path)))
+        let task = try XCTUnwrap(restored.tasks.first)
+        guard case .codex(let url) = task.historySource else { return XCTFail("Expected readable history") }
+        XCTAssertEqual(url, try RolloutFile.physicalURL(path))
+        let details = try await TaskDetailReader().read(url: url, threadID: task.id,
+                                                        expectedTokens: task.tokens, pinned: true)
+        XCTAssertEqual(details.cost.issues, [.missingUsage])
+        XCTAssertFalse(details.statistics.historyUnreadable)
+
         try FileManager.default.removeItem(at: path)
         let removed = try await reader.fetch(home: fixture.home)
         XCTAssertEqual(removed.tasks.first?.historySource, .unreadable)

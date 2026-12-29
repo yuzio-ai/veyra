@@ -61,7 +61,6 @@
         }
       }
     },
-    "·" : {},
     "· %@" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -2834,23 +2833,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "子代理：%@"
-          }
-        }
-      }
-    },
-    "Subtask" : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Subtask"
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "子任务"
           }
         }
       }

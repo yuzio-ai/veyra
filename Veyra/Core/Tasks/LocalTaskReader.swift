@@ -38,21 +38,18 @@ struct ThreadMetadata: Sendable {
     var storedAgentPath: String?
     var storedAgentNickname: String?
     var storedAgentRole: String?
-    var workingDirectory: String?
-    var projectID: String?
     var originator: String?
     private let parsed: ThreadSourceMetadata
 
     init(id: String, title: String, rolloutPath: String, model: String?, source: String,
          updatedAt: Date, tokens: Int64?, archived: Bool = false, storedAgentPath: String? = nil,
-         storedAgentNickname: String? = nil, storedAgentRole: String? = nil, workingDirectory: String? = nil,
-         projectID: String? = nil, originator: String? = nil,
+         storedAgentNickname: String? = nil, storedAgentRole: String? = nil, originator: String? = nil,
          decodeSource: (Data) throws -> JSONValue = JSONValue.decode) {
         self.id = id; self.title = title; self.rolloutPath = rolloutPath
         self.model = model; self.source = source; self.updatedAt = updatedAt; self.tokens = tokens
         self.archived = archived; self.storedAgentPath = storedAgentPath
         self.storedAgentNickname = storedAgentNickname; self.storedAgentRole = storedAgentRole
-        self.workingDirectory = workingDirectory; self.projectID = projectID; self.originator = originator
+        self.originator = originator
         parsed = ThreadSourceMetadata(source: source, model: model, decode: decodeSource)
     }
 
@@ -63,12 +60,7 @@ struct ThreadMetadata: Sendable {
     var agentRole: String? { TaskText.nonempty(storedAgentRole) ?? parsed.agentRole }
     var displayTitle: String { TaskText.title(title, id: id, parentID: parentID, agentPath: agentPath, nickname: agentNickname) }
     var reference: TaskReference {
-        TaskReference(id: id, title: displayTitle, parentID: parentID,
-                      workingDirectory: workingDirectory, projectID: projectID, source: taskSource)
-    }
-    var taskSource: TaskSource {
-        if parentID != nil { return .subtask }
-        return ["cli", "exec"].contains(source) ? .cli : .desktop
+        TaskReference(id: id, title: displayTitle, parentID: parentID)
     }
 }
 
@@ -145,16 +137,15 @@ enum TaskResolver {
         if evidence.reliable && !hasProcess && isExpired(metadata: metadata, rollout: rollout, storedTurn: storedTurn, now: now) { return nil }
         let activity: TaskActivity = boundary?.isRunning == true && hasProcess && evidence.reliable ? .running : .unknown
         let usage = rollout.usage ?? TokenUsage(total: metadata.tokens)
+        let origin = TaskOrigin.resolve(originator: metadata.originator ?? rollout.originator, source: metadata.source)
         return TaskSnapshot(id: metadata.id, title: metadata.displayTitle, model: rollout.model ?? metadata.model,
-                            source: metadata.taskSource, parentID: metadata.parentID,
+                            recordedOrigin: origin, parentID: metadata.parentID,
                             startedAt: boundary?.isRunning == true ? boundary?.date : nil,
                             updatedAt: rollout.usageDate ?? metadata.updatedAt, tokens: usage, activity: activity,
                             agentPath: metadata.agentPath, agentNickname: metadata.agentNickname, agentRole: metadata.agentRole,
                             progress: metadata.parentID == nil ? nil : rollout.display.progress(for: boundary),
-                            workingDirectory: metadata.workingDirectory, projectID: metadata.projectID,
                             historySource: rollout.detailURL.map(TaskHistorySource.codex) ?? .unreadable,
-                            contextUsage: rollout.context.usage, rolloutModifiedAt: rollout.modifiedAt,
-                            recordedOrigin: .resolve(originator: metadata.originator ?? rollout.originator, source: metadata.source))
+                            contextUsage: rollout.context.usage, rolloutModifiedAt: rollout.modifiedAt)
     }
 
     static func isExpired(metadata: ThreadMetadata, rollout: RolloutState, storedTurn: TurnBoundary?, now: Date) -> Bool {
@@ -207,7 +198,6 @@ actor LocalTaskReader {
         // Only the evidence collection leaves this actor. Both SQLite caches
         // remain confined here and finish reading before the first suspension.
         async let pendingEvidence = collectEvidence(home)
-        metrics.processCollections = 1
         let loaded = try metadataCache.load(url: databases.state, query: Self.readMetadata)
         let metadata = loaded.value
         metrics.metadataQueries = loaded.queried ? 1 : 0
@@ -292,7 +282,7 @@ actor LocalTaskReader {
             : historyUnavailable ? .historyUnavailable
             : unreadable ? .sessionUnreadable : nil
         return TaskReadResult(tasks: tasks, fetchedAt: checkedAt, warning: warning,
-                              stateDatabase: databases.state, metrics: metrics,
+                              metrics: metrics,
                               ancestors: ancestors.values.sorted { $0.id < $1.id })
     }
 
@@ -301,7 +291,7 @@ actor LocalTaskReader {
         guard columns.contains("id"), columns.contains("rollout_path") else {
             throw SQLiteReadFailure.unsupportedSchema
         }
-        let optional = ["title", "name", "model", "source", "updated_at", "tokens_used", "archived", "agent_path", "agent_nickname", "agent_role", "cwd", "project_id", "originator"]
+        let optional = ["title", "name", "model", "source", "updated_at", "tokens_used", "archived", "agent_path", "agent_nickname", "agent_role", "originator"]
             .map { columns.contains($0) ? $0 : "NULL AS \($0)" }
         let rows = try db.rows("SELECT id, rollout_path, \(optional.joined(separator: ", ")) FROM threads")
         var snapshot = ThreadMetadataSnapshot(capacity: rows.count)
@@ -312,7 +302,6 @@ actor LocalTaskReader {
                                       updatedAt: Date(timeIntervalSince1970: Double(row["updated_at"] ?? "0") ?? 0),
                                       tokens: row["tokens_used"].flatMap(Int64.init), archived: row["archived"] == "1",
                                       storedAgentPath: row["agent_path"], storedAgentNickname: row["agent_nickname"], storedAgentRole: row["agent_role"],
-                                      workingDirectory: TaskText.nonempty(row["cwd"]), projectID: TaskText.nonempty(row["project_id"]),
                                       originator: TaskText.nonempty(row["originator"]))
             snapshot.append(item)
         }

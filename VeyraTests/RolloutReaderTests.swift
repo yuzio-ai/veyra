@@ -249,7 +249,7 @@ final class RolloutReaderTests: XCTestCase {
     }
 
     func testHistoricalModelAndQuotaFieldsDoNotPreventTaskParsing() throws {
-        // Retired names remain valid historical data, never a selectable default.
+        // Old model names remain readable even when quota records share the log.
         let historicalModel = #"{"type":"turn_context","payload":{"model":"gpt-5.3-codex-spark"}}"# + "\n"
         let legacyToken = #"{"type":"event_msg","timestamp":"2026-09-03T01:00:00Z","payload":{"type":"token_count","info":{"total_token_usage":{"total_tokens":123}},"rate_limits":{"limit_id":"codex","primary":{"used_percent":99}}}}"# + "\n"
         let quotaOnlyEvent = #"{"type":"event_msg","timestamp":"2026-09-03T01:01:00Z","payload":{"type":"token_count","info":null,"rate_limits":{"primary":{"used_percent":0}}}}"# + "\n"

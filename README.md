@@ -26,7 +26,7 @@ Click the Veyra menu bar icon or press **⌃⌥V** to toggle the panel. Press Es
 
 ### Projects and progress
 
-Veyra uses project assignments recorded by Codex. When an assignment is missing, it tries to match the project’s primary directory or a Git worktree. Hover over a project heading to see its directory or a task title to see the full title and path when available.
+Veyra groups each task tree by the local project Codex Desktop explicitly assigns to its root chat. Trees without a valid assignment appear under **Unassigned project**. Hover over a project heading to see its folders or a task title to see the full title and path when available.
 
 A top-level task shows its recorded origin as Codex Desktop, Codex CLI, Codex IDE, or ChatGPT Work. Unrecognized origins appear as Codex. If you continue a session in another client, the label may differ from the current client. Subagents appear indented with their nickname or a subagent label.
 

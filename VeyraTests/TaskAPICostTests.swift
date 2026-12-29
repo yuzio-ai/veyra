@@ -10,7 +10,7 @@ final class TaskAPICostTests: XCTestCase {
         return result
     }
 
-    func testScreenshotUsesExactDecimalPricesAndDoesNotChargeReasoningTwice() throws {
+    func testEstimateUsesExactDecimalPricesAndDoesNotChargeReasoningTwice() throws {
         let usage = TokenUsage(input: 250_229, output: 1_404, cachedInput: 211_840, reasoningOutput: 420, total: 251_633)
         let result = try estimate(usage)
         XCTAssertEqual(result.total?.amountUSD, decimal("0.112002"))
@@ -55,6 +55,15 @@ final class TaskAPICostTests: XCTestCase {
         let large = try estimate(TokenUsage(input: Int64.max / 2, output: Int64.max / 2, cachedInput: 0))
         XCTAssertNotNil(large.total)
         XCTAssertFalse(TaskAPICostText.amount(large.total).contains("—"))
+    }
+
+    func testExactCostThresholdsUseTheDisplayedPrecision() {
+        let milli = TaskAPICostLine(model: "fixture", amountUSD: decimal("0.001"))
+        let cent = TaskAPICostLine(model: "fixture", amountUSD: decimal("0.01"))
+        XCTAssertEqual(TaskAPICostText.amount(milli), "≈ US$0.001")
+        XCTAssertEqual(TaskAPICostText.summaryAmount(milli), "< US$0.01")
+        XCTAssertEqual(TaskAPICostText.amount(cent), "≈ US$0.010")
+        XCTAssertEqual(TaskAPICostText.summaryAmount(cent), "≈ US$0.01")
     }
 
     func testMissingCacheRateDoesNotAssumeCacheIsFree() throws {

@@ -22,10 +22,6 @@ struct TaskReference: Identifiable, Equatable, Sendable {
     let id: String
     let title: String
     let parentID: String?
-    var workingDirectory: String?
-    var projectID: String?
-    var projectAssignment: TaskProjectAssignment = .unavailable
-    var source: TaskSource = .desktop
 }
 
 struct TaskGroupRow: Identifiable, Equatable, Sendable {
@@ -36,7 +32,8 @@ struct TaskGroupRow: Identifiable, Equatable, Sendable {
     var id: String { reference.id }
     var isSubagent: Bool {
         guard let task else { return false }
-        return depth > 0 || task.source == .subtask
+        // A cycle can place a child at depth zero without changing its recorded parent.
+        return depth > 0 || task.parentID != nil
     }
 }
 
@@ -51,9 +48,7 @@ struct TaskGroup: Identifiable, Equatable, Sendable {
         for reference in ancestors { references[reference.id] = reference }
         for task in tasks where snapshots[task.id] == nil {
             snapshots[task.id] = task
-            references[task.id] = TaskReference(id: task.id, title: task.title, parentID: task.parentID,
-                workingDirectory: task.workingDirectory, projectID: task.projectID,
-                projectAssignment: task.projectAssignment, source: task.source)
+            references[task.id] = TaskReference(id: task.id, title: task.title, parentID: task.parentID)
         }
         var included: Set<String> = [], priority: [String: Int] = [:]
         for (rank, task) in tasks.enumerated() {
@@ -112,13 +107,13 @@ struct TaskListPresentation: Sendable {
     let unconfirmed: [TaskProjectGroup]
     let unconfirmedCount: Int
 
-    init(tasks: [TaskSnapshot], ancestors: [TaskReference]) {
+    init(tasks: [TaskSnapshot], ancestors: [TaskReference], projectsByThread: [String: TaskProject] = [:]) {
         var active: [TaskGroup] = [], pending: [TaskGroup] = []
         for group in TaskGroup.make(tasks: tasks, ancestors: ancestors) {
             if group.isRunning { active.append(group) } else { pending.append(group) }
         }
-        running = TaskProjectGroup.make(groups: active)
-        unconfirmed = TaskProjectGroup.make(groups: pending)
+        running = TaskProjectGroup.make(groups: active, projectsByThread: projectsByThread)
+        unconfirmed = TaskProjectGroup.make(groups: pending, projectsByThread: projectsByThread)
         unconfirmedCount = unconfirmed.reduce(0) { $0 + $1.unknownCount }
     }
 }

@@ -236,8 +236,10 @@ final class CoreTests: XCTestCase {
     func testSubtasksAndInternalFiltering() {
         let child = metadata(id: "child", source: #"{"subagent":{"thread_spawn":{"parent_thread_id":"root"}}}"#)
         XCTAssertEqual(child.parentID, "root")
-        XCTAssertEqual(child.taskSource, .subtask)
-        XCTAssertEqual(child.taskSource.label, L10n.text("Subtask"))
+        let snapshot = TaskResolver.resolve(metadata: child, rollout: RolloutState(), storedTurn: nil,
+                                            evidence: ProcessEvidence(threadIDs: ["child"]))
+        XCTAssertEqual(snapshot?.parentID, "root")
+        XCTAssertEqual(snapshot?.recordedOrigin, .unknown)
         XCTAssertFalse(child.isInternal)
         let guardThread = metadata(source: #"{"subagent":{"other":"guardian"}}"#)
         XCTAssertTrue(guardThread.isInternal)

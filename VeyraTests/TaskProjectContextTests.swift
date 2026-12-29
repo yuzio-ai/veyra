@@ -2,299 +2,237 @@ import Foundation
 import XCTest
 
 final class TaskProjectContextTests: XCTestCase {
-    private func state(_ fixture: SQLiteFixture, migrated: Bool = false, catalogMigrated: Bool = false,
-                       name: String = "Legacy", assignment: String = "old", projectless: [String] = [],
-                       pending: [String]? = nil) throws {
-        let host = "local:" + fixture.home.path
-        var migration: [String: Any] = ["projectsMigrated": catalogMigrated, "threadAssignmentsMigrated": migrated]
-        if let pending { migration["pendingThreadAssignmentIds"] = pending }
-        let state: [String: Any] = [
-            "local-projects": ["old": ["id": "old", "name": name, "rootPaths": ["/repo", "/other"]]],
-            "thread-project-assignments": ["thread": ["projectKind": "local", "projectId": assignment]],
-            "projectless-thread-ids": projectless,
-            "thread-project-membership-host-ids": ["thread": "local"],
-            "app-server-project-id-by-legacy-project-id-by-host": [host: ["old": "new"]],
-            "app-server-projects-migration-by-host": [host: migration],
-            "unrelated-private-state": ["ignored": "not retained"]]
-        try JSONSerialization.data(withJSONObject: state).write(to: fixture.home.appendingPathComponent(".codex-global-state.json"), options: .atomic)
-    }
-    private func database(_ fixture: SQLiteFixture) throws {
+    private let database = ".codex-global-state"
+
+    private func desktop(_ fixture: SQLiteFixture, wal: Bool = false) throws {
+        if wal { try fixture.execute("PRAGMA journal_mode=WAL", database: database) }
         try fixture.execute("""
-            PRAGMA journal_mode=WAL;
-            CREATE TABLE projects(id TEXT, name TEXT);
-            CREATE TABLE project_roots(project_id TEXT, position INTEGER, path TEXT);
-            INSERT INTO projects VALUES ('new', 'Database');
-            INSERT INTO project_roots VALUES ('new', 1, '/second'), ('new', 0, '/repo');
+            CREATE TABLE settings(scope TEXT NOT NULL, key TEXT NOT NULL, value TEXT NOT NULL,
+                                  PRIMARY KEY(scope, key)) WITHOUT ROWID;
+            INSERT INTO settings VALUES
+                ('global', 'local-projects', '{"a":{"id":"a","name":"Same","rootPaths":["/repo"]},"b":{"id":"b","name":"Same","rootPaths":["/repo"]}}'),
+                ('global', 'thread-project-assignments', '{"root":{"projectKind":"local","projectId":"a"}}'),
+                ('global', 'projectless-thread-ids', '[]'),
+                ('atom', 'thread-project-assignments', '{"root":{"projectKind":"local","projectId":"b"}}'),
+                ('global', 'unrelated', 'not JSON');
+            """, database: database)
+    }
+
+    private func set(_ fixture: SQLiteFixture, _ key: String, _ json: String) throws {
+        let value = json.replacingOccurrences(of: "'", with: "''")
+        try fixture.execute("UPDATE settings SET value = '\(value)' WHERE scope = 'global' AND key = '\(key)'",
+                            database: database)
+    }
+
+    private func task(_ id: String = "root", parent: String? = nil, origin: TaskOrigin = .desktop) -> TaskSnapshot {
+        TaskSnapshot(id: id, title: id, model: nil, recordedOrigin: origin, parentID: parent,
+                     startedAt: nil, updatedAt: .distantPast, tokens: TokenUsage(total: 23), activity: .running,
+                     historySource: .unreadable)
+    }
+
+    func testOnlyExplicitLocalMappingsAndNoProjectOverridesConflicts() async throws {
+        let fixture = try SQLiteFixture()
+        try desktop(fixture)
+        try set(fixture, "thread-project-assignments", """
+            {"root":{"projectKind":"local","projectId":"b"},
+             "cli":{"projectKind":"local","projectId":"a"},
+             "none":{"projectKind":"local","projectId":"a"},
+             "remote":{"projectKind":"remote","projectId":"a"},
+             "deleted":{"projectKind":"local","projectId":"gone"},
+             "other":{"projectKind":"local","projectId":"b"},
+             "invalid":false}
             """)
+        try set(fixture, "projectless-thread-ids", #"["none"]"#)
+        let tasks = [task(), task("cli", origin: .cli), task("none"), task("remote"),
+                     task("deleted"), task("missing"), task("invalid")]
+        let result = await TaskProjectContextReader().read(home: fixture.home, tasks: tasks, ancestors: [])
+        XCTAssertEqual(result, ["root": TaskProject(id: "b", name: "Same", roots: ["/repo"]),
+                                "cli": TaskProject(id: "a", name: "Same", roots: ["/repo"])])
     }
 
-    func testProjectLookupCanUseSQLiteSubdirectoryWithoutListingHome() throws {
+    func testMalformedDisplayPathsNeverChangeExplicitFamilyMembership() async throws {
         let fixture = try SQLiteFixture()
-        let files = FileManager.default
-        let folder = fixture.home.appendingPathComponent("sqlite")
-        try files.createDirectory(at: folder, withIntermediateDirectories: true)
-        try fixture.execute("CREATE TABLE projects(id TEXT, name TEXT)", database: "sqlite/state_5")
-        try files.setAttributes([.posixPermissions: 0o100], ofItemAtPath: fixture.home.path)
-        defer { try? files.setAttributes([.posixPermissions: 0o700], ofItemAtPath: fixture.home.path) }
-        if files.isReadableFile(atPath: fixture.home.path) { throw XCTSkip("Host bypasses directory permissions") }
-        XCTAssertThrowsError(try SQLiteReader.databases(in: fixture.home))
-        let result = try SQLiteReader.databases(in: fixture.home, requireReadableHome: false)
-        XCTAssertEqual(result.state.resolvingSymlinksInPath(),
-                       folder.appendingPathComponent("state_5.sqlite").resolvingSymlinksInPath())
-    }
-
-    func testLegacyPartialAndCompleteMigrationSelectsCatalogAndAssignments() throws {
-        let fixture = try SQLiteFixture(); try database(fixture)
+        try desktop(fixture, wal: true)
         let reader = TaskProjectContextReader()
-        try state(fixture)
-        var context = reader.read(home: fixture.home)
-        XCTAssertEqual(context.project("old")?.id, "new")
-        XCTAssertEqual(context.project("new")?.name, "Legacy")
-        XCTAssertEqual(context.project("old")?.roots, ["/repo", "/other"])
-        XCTAssertEqual(context.assignments["thread"], "old")
-        XCTAssertFalse(context.assignmentsMigrated)
-        try state(fixture, catalogMigrated: true)
-        context = reader.read(home: fixture.home)
-        XCTAssertEqual(context.project("old")?.name, "Database")
-        XCTAssertEqual(context.project("new")?.roots, ["/repo", "/second"])
-        XCTAssertEqual(context.assignments["thread"], "old")
-        try state(fixture, migrated: true, catalogMigrated: true, projectless: ["thread"])
-        context = reader.read(home: fixture.home)
-        XCTAssertTrue(context.assignmentsMigrated)
-        XCTAssertTrue(context.assignments.isEmpty)
-        XCTAssertEqual(context.projectless, ["thread"])
-        XCTAssertEqual(context.membershipHosts["thread"], "local")
-        try fixture.execute("DELETE FROM projects; DELETE FROM project_roots")
-        XCTAssertTrue(reader.read(home: fixture.home).projects.isEmpty, "Do not resurrect deleted migrated projects from legacy state")
-    }
-
-    func testActiveOwnerMigrationUsesRenamedCatalogAndKeepsPendingAssignments() async throws {
-        let fixture = try SQLiteFixture()
-        try database(fixture)
-        let host = "local:" + fixture.home.path
-        let migrationKey = "app-server-projects-migration-by-host"
-        let activeKey = "electron-owner-value:\(migrationKey):current"
-        let inactiveKey = "electron-owner-value:\(migrationKey):previous"
-        var desktop: [String: Any] = [
-            "electron-renderer-content-owner": "current",
-            "local-projects": ["old": ["id": "old", "name": "Old Name", "rootPaths": ["/old-repo"]]],
-            "thread-project-assignments": [
-                "moved": ["projectKind": "local", "projectId": "deleted"],
-                "pending": ["projectKind": "local", "projectId": "old"]
-            ],
-            "app-server-project-id-by-legacy-project-id-by-host": [host: ["old": "new"]],
-            migrationKey: [host: ["projectsMigrated": false, "threadAssignmentsMigrated": true]],
-            activeKey: [
-                host: ["projectsMigrated": true, "threadAssignmentsMigrated": false,
-                       "pendingThreadAssignmentIds": ["pending"]],
-                "remote:other": NSNull()
-            ],
-            inactiveKey: [host: ["projectsMigrated": false, "threadAssignmentsMigrated": false]]
+        let tasks = [task(), task("child", parent: "root")]
+        let cases: [(String, [String])] = [
+            (#"["/repo",null,42,{},"  "," /other "]"#, ["/repo", "/other"]),
+            (#""/repo""#, []),
+            ("null", []),
+            (#"["/restored"]"#, ["/restored"])
         ]
-        let stateURL = fixture.home.appendingPathComponent(".codex-global-state.json")
-        func writeState() throws {
-            try JSONSerialization.data(withJSONObject: desktop).write(to: stateURL, options: .atomic)
+        for (paths, expected) in cases {
+            try set(fixture, "local-projects", #"{"a":{"id":"a","name":"Same","rootPaths":\#(paths)}}"#)
+            let projects = await reader.read(home: fixture.home, tasks: tasks, ancestors: [])
+            let list = TaskListPresentation(tasks: tasks, ancestors: [], projectsByThread: projects)
+            XCTAssertEqual(list.running.map(\.id), ["project:a"], paths)
+            XCTAssertEqual(list.running.first?.project?.roots, expected, paths)
+            XCTAssertEqual(list.running.first?.counts(for: .running), TaskProjectCounts(main: 1, subtasks: 1))
         }
-        func task(_ id: String, path: String) -> TaskSnapshot {
-            TaskSnapshot(id: id, title: id, model: nil, source: .desktop, parentID: nil,
-                         startedAt: nil, updatedAt: .now, tokens: TokenUsage(), activity: .running,
-                         workingDirectory: path)
-        }
-        let reader = TaskProjectContextReader()
-        let resolver = TaskProjectResolver()
-        let renamed = TaskProject(id: "new", name: "Database", roots: ["/repo", "/second"])
-        try writeState()
-        var context = reader.read(home: fixture.home)
-        XCTAssertEqual(context.project("old"), renamed)
-        let result = await resolver.resolve(tasks: [task("moved", path: "/repo"), task("pending", path: "/old-repo"),
-                                                    task("old-path", path: "/old-repo")],
-                                            ancestors: [], context: context, now: .now)
-        XCTAssertEqual(result.tasks.map(\.projectAssignment), [.project(renamed), .project(renamed), .unavailable])
-
-        desktop["electron-renderer-content-owner"] = "previous"
-        try writeState()
-        context = reader.read(home: fixture.home)
-        XCTAssertEqual(context.project("new")?.primaryRoot, "/old-repo")
-        XCTAssertFalse(context.assignmentsMigrated(for: "moved"))
-
-        desktop["electron-renderer-content-owner"] = "unmatched"
-        try writeState()
-        context = reader.read(home: fixture.home)
-        XCTAssertEqual(context.project("new")?.primaryRoot, "/old-repo")
-        XCTAssertTrue(context.assignmentsMigrated(for: "moved"))
-
-        desktop["electron-renderer-content-owner"] = "current"
-        desktop[activeKey] = [host: NSNull()]
-        try writeState()
-        XCTAssertTrue(reader.read(home: fixture.home).desktopStateUnreadable)
     }
 
-    func testFileCacheAtomicReplacementParseFailureRecoveryAndHomeSwitch() throws {
-        let first = try SQLiteFixture(), second = try SQLiteFixture()
-        let reader = TaskProjectContextReader()
-        try state(first)
-        XCTAssertEqual(reader.read(home: first.home).project("old")?.name, "Legacy")
-        let reads = reader.desktopReads
-        _ = reader.read(home: first.home)
-        XCTAssertEqual(reader.desktopReads, reads)
-        try state(first, name: "Rename")
-        XCTAssertEqual(reader.read(home: first.home).project("old")?.name, "Rename")
-        try Data("broken".utf8).write(to: first.home.appendingPathComponent(".codex-global-state.json"), options: .atomic)
-        XCTAssertTrue(reader.read(home: first.home).projects.isEmpty)
-        XCTAssertTrue(reader.read(home: first.home).desktopStateUnreadable)
-        let failedReads = reader.desktopReads
-        XCTAssertTrue(reader.read(home: first.home).projects.isEmpty)
-        XCTAssertEqual(reader.desktopReads, failedReads)
-        try state(first, name: "Recover", assignment: "missing")
-        XCTAssertEqual(reader.read(home: first.home).assignments["thread"], "missing")
-        XCTAssertFalse(reader.read(home: first.home).desktopStateUnreadable)
-        try state(second, name: "Second")
-        XCTAssertEqual(reader.read(home: second.home).project("old")?.name, "Second")
-        XCTAssertEqual(reader.read(home: first.home).project("old")?.name, "Recover")
-    }
-
-    func testMissingOptionalTablesColumnsAndMalformedDesktopRetainAvailableDatabaseCatalog() throws {
-        let fixture = try SQLiteFixture(); try fixture.threads()
-        let reader = TaskProjectContextReader()
-        XCTAssertTrue(reader.read(home: fixture.home).projects.isEmpty)
-        try fixture.execute("CREATE TABLE projects(id TEXT, name TEXT); INSERT INTO projects VALUES ('p', 'Available')")
-        XCTAssertEqual(reader.read(home: fixture.home).projects["p"]?.roots, [])
-        try fixture.execute("CREATE TABLE project_roots(project_id TEXT, path TEXT); INSERT INTO project_roots VALUES ('p', '/root')")
-        XCTAssertEqual(reader.read(home: fixture.home).projects["p"]?.roots, ["/root"])
-        try Data("{bad".utf8).write(to: fixture.home.appendingPathComponent(".codex-global-state.json"))
-        XCTAssertEqual(reader.read(home: fixture.home).projects["p"]?.name, "Available")
-        try fixture.execute("UPDATE projects SET name='Renamed'; UPDATE project_roots SET path='/moved'")
-        let updated = reader.read(home: fixture.home)
-        XCTAssertEqual(updated.projects["p"]?.name, "Renamed")
-        XCTAssertEqual(updated.projects["p"]?.roots, ["/moved"])
-    }
-
-    func testPrimaryRootRequiresZeroPositionOrSingleUnorderedRoot() throws {
+    func testChangingClientNeverMovesAnExplicitlyAssignedFamily() async throws {
         let fixture = try SQLiteFixture()
+        try desktop(fixture)
+        let reader = TaskProjectContextReader()
+        for origin in [TaskOrigin.desktop, .cli, .ide, .exec, .work, .unknown] {
+            let tasks = [task(origin: origin), task("child", parent: "root", origin: .cli)]
+            let projects = await reader.read(home: fixture.home, tasks: tasks, ancestors: [])
+            let list = TaskListPresentation(tasks: tasks, ancestors: [], projectsByThread: projects)
+            XCTAssertEqual(list.running.map(\.id), ["project:a"])
+            XCTAssertEqual(list.running.first?.counts(for: .running), TaskProjectCounts(main: 1, subtasks: 1))
+        }
+    }
+
+    func testLegacyStateAndMatchingDirectoriesNeverSupplyMembership() async throws {
+        let fixture = try SQLiteFixture()
+        try fixture.threads()
         try fixture.execute("""
+            ALTER TABLE threads ADD COLUMN cwd TEXT;
+            ALTER TABLE threads ADD COLUMN project_id TEXT;
             CREATE TABLE projects(id TEXT, name TEXT);
             CREATE TABLE project_roots(project_id TEXT, position INTEGER, path TEXT);
-            INSERT INTO projects VALUES ('p', 'Project');
-            INSERT INTO project_roots VALUES ('p', 1, '/secondary');
+            INSERT INTO projects VALUES ('a', 'Legacy');
+            INSERT INTO project_roots VALUES ('a', 0, '/repo');
             """)
+        let legacy = """
+            {"local-projects":{"a":{"id":"a","name":"Legacy","rootPaths":["/repo"]}},
+             "thread-project-assignments":{"root":{"projectKind":"local","projectId":"a"}}}
+            """
+        try Data(legacy.utf8).write(to: fixture.home.appendingPathComponent(".codex-global-state.json"))
+        for (id, source, project) in [("root", "vscode", "'a'"), ("cli", "cli", "NULL")] {
+            let url = try fixture.log(id)
+            let started = #"{"type":"event_msg","payload":{"type":"task_started","turn_id":"t"}}"# + "\n"
+            try Data(started.utf8).write(to: url)
+            try fixture.execute("""
+                INSERT INTO threads VALUES ('\(id)', '\(url.path)', 'Task', '\(source)', 'm', 1788400000, 0, '/repo', \(project))
+                """)
+        }
+        let read = try await LocalTaskReader { _ in ProcessEvidence(threadIDs: ["root", "cli"]) }.fetch(home: fixture.home)
+        XCTAssertEqual(Set(read.tasks.map(\.id)), ["root", "cli"])
         let reader = TaskProjectContextReader()
-        XCTAssertNil(reader.read(home: fixture.home).projects["p"]?.primaryRoot)
-        try fixture.execute("INSERT INTO project_roots VALUES ('p', 0, '/primary')")
-        XCTAssertEqual(reader.read(home: fixture.home).projects["p"]?.primaryRoot, "/primary")
-        try fixture.execute("INSERT INTO project_roots VALUES ('p', 0, '/duplicate')")
-        XCTAssertNil(reader.read(home: fixture.home).projects["p"]?.primaryRoot)
-        try fixture.execute("DROP TABLE project_roots; CREATE TABLE project_roots(project_id TEXT, path TEXT); INSERT INTO project_roots VALUES ('p', ' '), ('p', '/one')")
-        XCTAssertEqual(reader.read(home: fixture.home).projects["p"]?.primaryRoot, "/one")
-        try fixture.execute("INSERT INTO project_roots VALUES ('p', '/two')")
-        XCTAssertNil(reader.read(home: fixture.home).projects["p"]?.primaryRoot)
+        let absent = await reader.read(home: fixture.home, tasks: read.tasks, ancestors: [])
+        XCTAssertTrue(absent.isEmpty)
+        XCTAssertFalse(FileManager.default.fileExists(atPath: fixture.home.appendingPathComponent(database + ".sqlite").path))
+        try desktop(fixture)
+        try set(fixture, "local-projects", #"{"a":{"id":"a","name":"One","rootPaths":["/repo"]}}"#)
+        try set(fixture, "thread-project-assignments", "{}")
+        let empty = await reader.read(home: fixture.home, tasks: read.tasks, ancestors: [])
+        XCTAssertTrue(empty.isEmpty)
     }
 
-    func testOptionalTaskMetadataReachesSnapshotsAndAncestors() async throws {
-        let fixture = try SQLiteFixture(); try fixture.threads()
-        try fixture.execute("ALTER TABLE threads ADD COLUMN cwd TEXT; ALTER TABLE threads ADD COLUMN project_id TEXT")
-        let parent = try fixture.log("parent"), child = try fixture.log("child")
-        try fixture.execute("""
-            INSERT INTO threads VALUES ('parent', '\(parent.path)', 'Parent', 'vscode', 'm', 1788400000, 1, '/parent', 'p');
-            INSERT INTO threads VALUES ('child', '\(child.path)', 'Child', '{"subagent":{"thread_spawn":{"parent_thread_id":"parent"}}}', 'm', 1788400000, 0, '/child', NULL);
-            """)
-        var contents = try Data(contentsOf: child)
-        contents.append(Data("{\"type\":\"event_msg\",\"payload\":{\"type\":\"task_started\",\"turn_id\":\"t\"}}\n".utf8))
-        try contents.write(to: child)
-        let result = try await LocalTaskReader { _ in ProcessEvidence(threadIDs: ["child"]) }.fetch(home: fixture.home)
-        XCTAssertEqual(result.tasks.first?.workingDirectory, "/child")
-        XCTAssertEqual(result.ancestors.first?.projectID, "p")
-        XCTAssertEqual(result.ancestors.first?.workingDirectory, "/parent")
+    func testDeletedMismatchedAndMalformedProjectsCannotRetainPreviousAssignment() async throws {
+        let fixture = try SQLiteFixture()
+        try desktop(fixture)
+        let reader = TaskProjectContextReader()
+        let tasks = [task()]
+        let initial = await reader.read(home: fixture.home, tasks: tasks, ancestors: [])
+        XCTAssertEqual(initial["root"]?.id, "a")
+        for invalid in ["{}", #"{"a":{"id":"b","name":"Other"}}"#, #"{"a":{"id":"a","name":" "}}"#, "{"] {
+            try set(fixture, "local-projects", invalid)
+            let result = await reader.read(home: fixture.home, tasks: tasks, ancestors: [])
+            XCTAssertTrue(result.isEmpty)
+        }
+        try set(fixture, "local-projects", #"{"a":{"id":"a","name":"Restored"},"other":null}"#)
+        try fixture.execute("DELETE FROM settings WHERE key='projectless-thread-ids'", database: database)
+        let restored = await reader.read(home: fixture.home, tasks: tasks, ancestors: [])
+        XCTAssertEqual(restored["root"], TaskProject(id: "a", name: "Restored", roots: []))
+        try set(fixture, "thread-project-assignments", "broken")
+        let malformed = await reader.read(home: fixture.home, tasks: tasks, ancestors: [])
+        XCTAssertTrue(malformed.isEmpty)
     }
 
-    func testNullDesktopMembershipAndExplicitProjectlessStayDistinctAcrossMigrationAndRefresh() async throws {
-        let fixture = try SQLiteFixture(); try fixture.threads(); try database(fixture)
-        try fixture.execute("ALTER TABLE threads ADD COLUMN cwd TEXT; ALTER TABLE threads ADD COLUMN project_id TEXT")
-        for id in ["missing", "explicit"] {
-            let path = try fixture.log(id)
-            var data = try Data(contentsOf: path)
-            data.append(Data("{\"type\":\"event_msg\",\"payload\":{\"type\":\"task_started\",\"turn_id\":\"t\"}}\n".utf8))
-            try data.write(to: path)
-            try fixture.execute("INSERT INTO threads VALUES ('\(id)', '\(path.path)', 'Fixture', 'vscode', 'm', 1788400000, 0, '/repo/src', NULL)")
-        }
-        let read = try await LocalTaskReader { _ in ProcessEvidence(threadIDs: ["missing", "explicit"]) }.fetch(home: fixture.home)
-        XCTAssertEqual(read.tasks.count, 2)
-        XCTAssertTrue(read.tasks.allSatisfy { $0.source == .desktop && $0.projectID == nil && $0.activity == .running })
-        let resolver = TaskProjectResolver()
-        for completed in [false, true] {
-            try state(fixture, migrated: completed, catalogMigrated: true, projectless: ["explicit"],
-                      pending: completed ? nil : ["thread"])
-            let resolved = await resolver.resolve(tasks: read.tasks, ancestors: read.ancestors, home: fixture.home)
-            let assignments = Dictionary(uniqueKeysWithValues: resolved.tasks.map { ($0.id, $0.projectAssignment) })
-            XCTAssertEqual(assignments["missing"], .project(TaskProject(id: "new", name: "Database", roots: ["/repo", "/second"], primaryRoot: "/repo")))
-            XCTAssertEqual(assignments["explicit"], .unassigned)
-            let groups = TaskProjectGroup.make(groups: TaskGroup.make(tasks: resolved.tasks, ancestors: resolved.ancestors))
-            XCTAssertEqual(groups.map(\.project?.id), ["new", nil])
-            XCTAssertEqual(groups.map(\.runningCount), [1, 1])
-        }
-        try state(fixture, migrated: true, catalogMigrated: true)
-        let refreshed = await resolver.resolve(tasks: read.tasks, ancestors: read.ancestors, home: fixture.home)
-        XCTAssertTrue(refreshed.tasks.allSatisfy {
-            if case .project(let project) = $0.projectAssignment { return project.id == "new" }
-            return false
-        })
+    func testDatabaseReplacementRemovalAndHomeSwitchInvalidateCachedResults() async throws {
+        let first = try SQLiteFixture(), second = try SQLiteFixture()
+        try desktop(first)
+        try desktop(second)
+        try set(second, "thread-project-assignments", #"{"root":{"projectKind":"local","projectId":"b"}}"#)
+        let reader = TaskProjectContextReader()
+        let tasks = [task()]
+        let original = await reader.read(home: first.home, tasks: tasks, ancestors: [])
+        XCTAssertEqual(original["root"]?.id, "a")
+        let path = first.home.appendingPathComponent(database + ".sqlite")
+        let replacement = second.home.appendingPathComponent(database + ".sqlite")
+        try Data(contentsOf: replacement).write(to: path, options: .atomic)
+        let replaced = await reader.read(home: first.home, tasks: tasks, ancestors: [])
+        XCTAssertEqual(replaced["root"]?.id, "b")
+        try set(second, "thread-project-assignments", "{}")
+        let switched = await reader.read(home: second.home, tasks: tasks, ancestors: [])
+        XCTAssertTrue(switched.isEmpty)
+        let back = await reader.read(home: first.home, tasks: tasks, ancestors: [])
+        XCTAssertEqual(back["root"]?.id, "b")
+        try FileManager.default.removeItem(at: path)
+        let removed = await reader.read(home: first.home, tasks: tasks, ancestors: [])
+        XCTAssertTrue(removed.isEmpty)
     }
 
     @MainActor
-    func testFailedRefreshReassignsCachedFamilyWithoutAdvancingReadTime() async throws {
+    func testOnlyDesktopChangesMoveRenameRemoveAndRestoreRunningFamily() async throws {
         let fixture = try SQLiteFixture()
-        try state(fixture)
+        try desktop(fixture, wal: true)
+        let tasks = [task(), task("child", parent: "root")]
+        let store = MonitorStore(readLocal: { _ in TaskReadResult(tasks: tasks, fetchedAt: .now, warning: nil) },
+            inspectServices: { _ in false },
+            resolveLocation: { [home = fixture.home] _, _ in CodexLocation(home: home, executable: nil) })
+        defer { store.stop() }
+        await store.refreshAll()
+        XCTAssertEqual(store.taskList.running.map(\.id), ["project:a"])
+        try set(fixture, "thread-project-assignments", """
+            {"root":{"projectKind":"local","projectId":"b"},"child":{"projectKind":"local","projectId":"a"}}
+            """)
+        await store.refreshAll()
+        XCTAssertEqual(store.taskList.running.map(\.id), ["project:b"])
+        XCTAssertEqual(store.taskList.running.first?.groups.first?.rows.map(\.id), ["root", "child"])
+        try set(fixture, "local-projects", #"{"b":{"id":"b","name":"Renamed","rootPaths":["/moved","/repo"]}}"#)
+        await store.refreshAll()
+        XCTAssertEqual(store.taskList.running.first?.project, TaskProject(id: "b", name: "Renamed", roots: ["/moved", "/repo"]))
+        try set(fixture, "projectless-thread-ids", #"["root"]"#)
+        await store.refreshAll()
+        XCTAssertEqual(store.taskList.running.map(\.id), ["unassigned"])
+        try set(fixture, "projectless-thread-ids", "[]")
+        await store.refreshAll()
+        XCTAssertEqual(store.taskList.running.map(\.id), ["project:b"])
+        try set(fixture, "thread-project-assignments", "{}")
+        await store.refreshAll()
+        XCTAssertEqual(store.taskList.running.map(\.id), ["unassigned"])
+        try set(fixture, "thread-project-assignments", #"{"root":{"projectKind":"local","projectId":"b"}}"#)
+        await store.refreshAll()
+        XCTAssertEqual(store.taskList.running.map(\.id), ["project:b"])
+        try fixture.execute("DROP TABLE settings", database: database)
+        await store.refreshAll()
+        XCTAssertEqual(store.taskList.running.map(\.id), ["unassigned"])
+        XCTAssertEqual(store.tasks, tasks)
+        XCTAssertEqual(store.runningCount, 2)
+        XCTAssertNil(store.taskError)
+        XCTAssertNil(store.taskWarning)
+    }
+
+    @MainActor
+    func testFailedTaskRefreshStillTracksAncestorMoveAndMalformedDesktopState() async throws {
+        let fixture = try SQLiteFixture()
+        try desktop(fixture)
         let missing = fixture.home.appendingPathComponent("missing")
+        let child = task("child", parent: "middle")
         let store = MonitorStore(readLocal: { _ in
             if FileManager.default.fileExists(atPath: missing.path) { throw LocalTaskReadFailure.databaseMissing }
-            let task = TaskSnapshot(id: "child", title: "Child", model: nil, source: .subtask, parentID: "thread",
-                                    startedAt: nil, updatedAt: .now, tokens: TokenUsage(), activity: .running,
-                                    workingDirectory: "/repo")
-            return TaskReadResult(tasks: [task], fetchedAt: .now, warning: nil,
-                                  ancestors: [TaskReference(id: "thread", title: "Parent", parentID: nil)])
+            return TaskReadResult(tasks: [child], fetchedAt: .now, warning: nil,
+                                  ancestors: [TaskReference(id: "middle", title: "Middle", parentID: "root")])
         }, inspectServices: { _ in false },
            resolveLocation: { [home = fixture.home] _, _ in CodexLocation(home: home, executable: nil) })
+        defer { store.stop() }
         await store.refreshAll()
         let fetched = try XCTUnwrap(store.tasksUpdatedAt)
-        XCTAssertEqual(store.tasks.first?.projectAssignment, store.taskAncestors.first?.projectAssignment)
-        try state(fixture, name: "Renamed", assignment: "missing")
+        XCTAssertEqual(store.taskList.running.map(\.id), ["project:a"])
+        try set(fixture, "thread-project-assignments", #"{"root":{"projectKind":"local","projectId":"b"}}"#)
         try Data().write(to: missing)
         await store.refreshAll()
         XCTAssertEqual(store.tasksUpdatedAt, fetched)
         XCTAssertNotNil(store.taskError)
         XCTAssertEqual(store.tasks.first?.activity, .unknown)
-        XCTAssertEqual(store.taskAncestors.first?.projectAssignment, .unassigned)
-        XCTAssertEqual(store.tasks.first?.projectAssignment,
-                       .project(TaskProject(id: "new", name: "Renamed", roots: ["/repo", "/other"])))
-    }
-
-    @MainActor
-    func testStoreRefreshMovesAndRenamesTasksWithoutChangingActivity() async throws {
-        let fixture = try SQLiteFixture(); try state(fixture)
-        let suite = "veyra-project-test-" + UUID().uuidString
-        let defaults = UserDefaults(suiteName: suite)!
-        defaults.set(fixture.home.path, forKey: "codexHome")
-        addTeardownBlock { UserDefaults.standard.removePersistentDomain(forName: suite) }
-        let local = TaskSnapshot(id: "thread", title: "Task", model: nil, source: .desktop, parentID: nil,
-                                 startedAt: nil, updatedAt: .now, tokens: TokenUsage(), activity: .running)
-        let other = TaskSnapshot(id: "other", title: "Other", model: nil, source: .cli, parentID: nil,
-                                 startedAt: nil, updatedAt: .now, tokens: TokenUsage(), activity: .running,
-                                 workingDirectory: "/repo/sub")
-        let store = MonitorStore(readLocal: { _ in TaskReadResult(tasks: [local, other], fetchedAt: .now, warning: nil) },
-                                 defaults: defaults)
+        XCTAssertEqual(store.taskList.unconfirmed.map(\.id), ["project:b"])
+        try set(fixture, "projectless-thread-ids", "bad")
         await store.refreshAll()
-        XCTAssertEqual(store.tasks.map(\.projectAssignment).map { assignment -> String? in
-            if case .project(let p) = assignment { return p.name }; return nil
-        }, ["Legacy", "Legacy"])
-        try state(fixture, name: "Renamed", assignment: "missing")
-        await store.refreshAll()
-        XCTAssertEqual(store.tasks.first?.projectAssignment, .unassigned)
-        XCTAssertEqual(store.tasks.last?.projectAssignment, .project(TaskProject(id: "new", name: "Renamed", roots: ["/repo", "/other"])))
-        XCTAssertEqual(store.runningCount, 2)
-        XCTAssertNil(store.taskError)
-        try Data("broken".utf8).write(to: fixture.home.appendingPathComponent(".codex-global-state.json"), options: .atomic)
-        await store.refreshAll()
-        XCTAssertEqual(store.tasks.map(\.activity), [.running, .running])
-        XCTAssertNil(store.taskError); XCTAssertNil(store.taskWarning)
-        store.stop()
+        XCTAssertEqual(store.taskList.unconfirmed.map(\.id), ["unassigned"])
+        XCTAssertEqual(store.taskList.unconfirmedCount, 1)
     }
 }

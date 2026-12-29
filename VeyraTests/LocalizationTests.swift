@@ -157,8 +157,8 @@ final class LocalizationTests: XCTestCase {
                                chinese ? "正在更新。当前显示上次记录的结果。" : "Updating. Showing the previous recorded result.")
                 XCTAssertEqual(TaskSessionText.basedOn(11), chinese ? "基于11轮" : "Based on 11 turns")
                 XCTAssertEqual(TaskSessionText.basedOn(1), chinese ? "基于1轮" : "Based on 1 turn")
-                XCTAssertEqual(TaskSource.desktop.label, "Codex")
-                XCTAssertEqual(TaskSource.cli.label, "Codex CLI")
+                XCTAssertEqual(TaskOrigin.unknown.label, "Codex")
+                XCTAssertEqual(TaskOrigin.cli.label, "Codex CLI")
                 XCTAssertEqual(TaskOrigin.desktop.detail, chinese
                     ? "会话记录的来源：Codex Desktop。当前客户端可能不同。"
                     : "Recorded source: Codex Desktop. The current client may differ.")

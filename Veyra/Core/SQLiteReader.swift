@@ -57,14 +57,11 @@ final class SQLiteReader {
     }
 
     /// One listing per directory per refresh. Root matches take precedence independently.
-    static func databases(in home: URL, requireReadableHome: Bool = true) throws -> (state: URL, history: URL?) {
+    static func databases(in home: URL) throws -> (state: URL, history: URL?) {
         let files = FileManager.default
         let root: [URL]
         do {
             root = try files.contentsOfDirectory(at: home, includingPropertiesForKeys: nil)
-        } catch where !requireReadableHome {
-            // Project resolution can still use a readable sqlite subdirectory.
-            root = []
         } catch let error as CocoaError where [.fileNoSuchFile, .fileReadNoSuchFile].contains(error.code) {
             throw LocalTaskReadFailure.homeMissing
         }

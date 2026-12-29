@@ -8,8 +8,8 @@ struct TaskRow: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             TaskIdentityHeader(title: task.title, path: task.agentPath,
-                               source: isSubagent ? TaskText.subagentBadge(nickname: task.agentNickname) : task.sourceLabel,
-                               sourceDetail: isSubagent ? TaskText.subagentDetail(nickname: task.agentNickname) : task.sourceDetail,
+                               source: isSubagent ? TaskText.subagentBadge(nickname: task.agentNickname) : task.recordedOrigin.label,
+                               sourceDetail: isSubagent ? TaskText.subagentDetail(nickname: task.agentNickname) : task.recordedOrigin.detail,
                                model: task.model,
                                activity: task.activity, startedAt: task.startedAt)
             if let progress = task.progress, !progress.inlineText.isEmpty {
