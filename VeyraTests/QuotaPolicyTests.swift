@@ -4,8 +4,41 @@ import Foundation
 final class QuotaPolicyTests: XCTestCase {
     private let date = Date(timeIntervalSince1970: 1_788_410_400)
 
+    func testRepeatedQuotaResponseIsStableAndRecoveryClearsOnlyTheError() throws {
+        let payload = try JSONValue.decode(Data(#"{"rateLimits":{"primary":{"usedPercent":42}},"rateLimitResetCredits":{"availableCount":1,"credits":[{"status":"available","expiresAt":200}]}}"#.utf8))
+        var display = QuotaDisplayState()
+        display.apply(QuotaRefresh(snapshot: QuotaSnapshot.parse(payload)))
+        let initial = display
+        display.apply(QuotaRefresh(snapshot: QuotaSnapshot.parse(payload)))
+        XCTAssertEqual(display, initial)
+        display.apply(QuotaRefresh(error: .timeout))
+        XCTAssertEqual(display.snapshot, initial.snapshot)
+        XCTAssertNotEqual(display, initial)
+        display.apply(QuotaRefresh(snapshot: QuotaSnapshot.parse(payload)))
+        XCTAssertEqual(display, initial)
+        XCTAssertEqual(display.resetCredits?.totalLabel(at: Date(timeIntervalSince1970: 200)), L10n.text("Sync needed"))
+        display.apply(QuotaRefresh(snapshot: QuotaSnapshot.parse(.object([:]))))
+        XCTAssertNotEqual(display, initial)
+        XCTAssertNil(display.resetCredits?.availableCount)
+    }
+
+    func testAccountIDsTakePrecedenceAndMissingIDsRequireMatchingMetadata() {
+        func account(_ id: String?, email: String, plan: String) -> AccountSnapshot {
+            AccountSnapshot(json: .object(["email": .string(email), "planType": .string(plan),
+                                           "type": .string("chatgpt")]), accountID: id)
+        }
+        let first = account("a", email: "one@example.invalid", plan: "pro")
+        XCTAssertTrue(first.matches(account("a", email: "two@example.invalid", plan: "plus")))
+        XCTAssertFalse(first.matches(account("b", email: "one@example.invalid", plan: "pro")))
+        XCTAssertTrue(first.matches(account(nil, email: "one@example.invalid", plan: "pro")))
+        XCTAssertFalse(first.matches(account(nil, email: "two@example.invalid", plan: "pro")))
+        XCTAssertFalse(first.matches(account(nil, email: "one@example.invalid", plan: "prolite")))
+        let missing = AccountSnapshot(json: .object([:]))
+        XCTAssertFalse(missing.matches(missing))
+    }
+
     func testMenuWindowsChooseOneBucketAndOrderShortCycleBeforeWeek() throws {
-        let snapshot = QuotaSnapshot.parse(try JSONValue.decode(Data(#"{"rateLimitsByLimitId":{"codex":{"primary":{"usedPercent":97,"windowDurationMins":10080},"secondary":{"usedPercent":20,"windowDurationMins":300}},"additional":{"primary":{"usedPercent":99,"windowDurationMins":15}}}}"#.utf8)), at: date)
+        let snapshot = QuotaSnapshot.parse(try JSONValue.decode(Data(#"{"rateLimitsByLimitId":{"codex":{"primary":{"usedPercent":97,"windowDurationMins":10080},"secondary":{"usedPercent":20,"windowDurationMins":300}},"additional":{"primary":{"usedPercent":99,"windowDurationMins":15}}}}"#.utf8)))
         XCTAssertEqual(snapshot.menuWindows.map(\.durationMinutes), [300, 10_080])
         XCTAssertEqual(snapshot.menuWindows.map(\.remainingPercent), [80, 3])
         XCTAssertTrue(snapshot.menuWindows.allSatisfy { $0.bucketID == "codex" })
@@ -13,18 +46,18 @@ final class QuotaPolicyTests: XCTestCase {
     }
 
     func testMenuWindowsFallbackUnknownDurationsAndStablePrimaryOrder() throws {
-        let fallback = QuotaSnapshot.parse(try JSONValue.decode(Data(#"{"rateLimitsByLimitId":{"first":{"primary":{"usedPercent":20},"secondary":{"windowDurationMins":300}},"second":{"primary":{"usedPercent":50,"windowDurationMins":15}}}}"#.utf8)), at: date)
+        let fallback = QuotaSnapshot.parse(try JSONValue.decode(Data(#"{"rateLimitsByLimitId":{"first":{"primary":{"usedPercent":20},"secondary":{"windowDurationMins":300}},"second":{"primary":{"usedPercent":50,"windowDurationMins":15}}}}"#.utf8)))
         XCTAssertEqual(fallback.menuWindows.map(\.id), ["first:secondary", "first:primary"])
         XCTAssertNil(fallback.menuWindows.first?.remainingPercent)
         for duration in ["null", "0", "300"] {
-            let equal = QuotaSnapshot.parse(try JSONValue.decode(Data("{\"rateLimits\":{\"primary\":{\"windowDurationMins\":\(duration)},\"secondary\":{\"windowDurationMins\":\(duration)}}}".utf8)), at: date)
+            let equal = QuotaSnapshot.parse(try JSONValue.decode(Data("{\"rateLimits\":{\"primary\":{\"windowDurationMins\":\(duration)},\"secondary\":{\"windowDurationMins\":\(duration)}}}".utf8)))
             XCTAssertEqual(equal.menuWindows.map(\.isPrimary), [true, false])
         }
-        XCTAssertTrue(QuotaSnapshot(windows: [], fetchedAt: date, accountID: nil).menuWindows.isEmpty)
+        XCTAssertTrue(QuotaSnapshot(windows: [], accountID: nil).menuWindows.isEmpty)
     }
 
     func testDualMenuWindowsSurviveFailureAndClearOnAccountChange() throws {
-        let snapshot = QuotaSnapshot.parse(try JSONValue.decode(Data(#"{"rateLimits":{"primary":{"usedPercent":20,"windowDurationMins":300},"secondary":{"usedPercent":97,"windowDurationMins":10080}}}"#.utf8)), at: date)
+        let snapshot = QuotaSnapshot.parse(try JSONValue.decode(Data(#"{"rateLimits":{"primary":{"usedPercent":20,"windowDurationMins":300},"secondary":{"usedPercent":97,"windowDurationMins":10080}}}"#.utf8)))
         var state = QuotaDisplayState()
         state.apply(QuotaRefresh(snapshot: snapshot))
         state.apply(QuotaRefresh(error: .rpcFailed))
@@ -35,15 +68,15 @@ final class QuotaPolicyTests: XCTestCase {
     }
 
     func testOnlineSnapshotReplacesRemovedBucketsAndEmptyResponseClearsQuota() throws {
-        let first = QuotaSnapshot.parse(try JSONValue.decode(Data(#"{"rateLimitsByLimitId":{"codex":{"primary":{"usedPercent":80}},"additional-limit":{"primary":{"usedPercent":30}}}}"#.utf8)), at: date)
-        let next = QuotaSnapshot.parse(try JSONValue.decode(Data(#"{"rateLimitsByLimitId":{"codex":{"secondary":{"usedPercent":50,"windowDurationMins":10080}}}}"#.utf8)), at: date.addingTimeInterval(60))
+        let first = QuotaSnapshot.parse(try JSONValue.decode(Data(#"{"rateLimitsByLimitId":{"codex":{"primary":{"usedPercent":80}},"additional-limit":{"primary":{"usedPercent":30}}}}"#.utf8)))
+        let next = QuotaSnapshot.parse(try JSONValue.decode(Data(#"{"rateLimitsByLimitId":{"codex":{"secondary":{"usedPercent":50,"windowDurationMins":10080}}}}"#.utf8)))
         var state = QuotaDisplayState()
         state.apply(QuotaRefresh(snapshot: first))
         XCTAssertEqual(state.snapshot?.windows.count, 2)
         state.apply(QuotaRefresh(snapshot: next))
         XCTAssertEqual(state.snapshot, next)
         XCTAssertEqual(state.snapshot?.menuWindow?.remainingPercent, 50)
-        let empty = QuotaSnapshot.parse(.object(["rateLimitsByLimitId": .object([:])]), at: date.addingTimeInterval(120))
+        let empty = QuotaSnapshot.parse(.object(["rateLimitsByLimitId": .object([:])]))
         state.apply(QuotaRefresh(snapshot: empty, error: .noQuotaWindows))
         XCTAssertEqual(state.snapshot, empty)
         XCTAssertNil(state.snapshot?.menuWindow)
@@ -55,7 +88,7 @@ final class QuotaPolicyTests: XCTestCase {
         state.apply(QuotaRefresh(account: account, error: .timeout))
         XCTAssertNil(state.account)
         XCTAssertNil(state.snapshot)
-        let snapshot = QuotaSnapshot(windows: [], fetchedAt: date, accountID: nil)
+        let snapshot = QuotaSnapshot(windows: [], accountID: nil)
         state.apply(QuotaRefresh(account: account, snapshot: snapshot))
         XCTAssertEqual(state.account, account)
         XCTAssertEqual(state.snapshot, snapshot)
@@ -79,7 +112,7 @@ final class QuotaPolicyTests: XCTestCase {
         let details = QuotaFailureDetails(rpcError: raw)
         XCTAssertEqual(details.category, .rateLimited)
         XCTAssertEqual(details.httpStatus, 429)
-        XCTAssertEqual(details.rpcCode, -32000)
+        XCTAssertEqual(details.retryAfter, 7200)
         policy.finished(QuotaRefresh(error: .rateLimited, failureDetails: details, didRequestQuota: true), startedAt: date, now: date)
         XCTAssertEqual(policy.nextAllowedAt, date.addingTimeInterval(7200))
         policy.finished(QuotaRefresh(didRequestQuota: true), startedAt: date, now: date.addingTimeInterval(2))
@@ -136,14 +169,14 @@ final class QuotaPolicyTests: XCTestCase {
         XCTAssertEqual(lite.planDisplayName, "PRO")
         XCTAssertEqual(pro.planDisplayName, "PRO")
         XCTAssertEqual(lite.plan, "prolite")
-        XCTAssertNotEqual(lite.identity, pro.identity)
+        XCTAssertNotEqual(lite, pro)
         XCTAssertFalse(lite.matches(pro))
     }
 
     func testFreshSidecarFailureRetainsVerifiedSnapshotWithoutReplacingAccountIdentity() throws {
         let raw = try JSONValue.decode(Data(#"{"type":"chatgpt","email":"fixture@example.invalid","planType":"pro"}"#.utf8))
         let verified = AccountSnapshot(json: raw, accountID: "verified-id")
-        let snapshot = QuotaSnapshot(windows: [], fetchedAt: date, accountID: verified.accountID)
+        let snapshot = QuotaSnapshot(windows: [], accountID: verified.accountID)
         var state = QuotaDisplayState()
         state.apply(QuotaRefresh(account: verified, snapshot: snapshot))
         state.apply(QuotaRefresh(account: AccountSnapshot(json: raw), error: .rpcFailed, didRequestQuota: true))

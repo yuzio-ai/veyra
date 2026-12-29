@@ -5,7 +5,7 @@ final class ResetCreditsTests: XCTestCase {
     private let now = Date(timeIntervalSince1970: 100)
 
     private func parse(_ text: String) throws -> ResetCreditsSnapshot {
-        ResetCreditsSnapshot.parse(try JSONValue.decode(Data(text.utf8)), at: now)
+        ResetCreditsSnapshot.parse(try JSONValue.decode(Data(text.utf8)))
     }
 
     func testGroupsByExactExpiryAndSortsUnknownLast() throws {
@@ -13,7 +13,6 @@ final class ResetCreditsTests: XCTestCase {
         XCTAssertEqual(snapshot.availableCount, 5)
         XCTAssertEqual(snapshot.expiryGroups.map(\.count), [2, 1, 2])
         XCTAssertEqual(snapshot.expiryGroups.map { $0.expiresAt?.timeIntervalSince1970 }, [200, 201, nil])
-        XCTAssertEqual(snapshot.fetchedAt, now)
         XCTAssertTrue(snapshot.hasIncompleteDetails)
     }
 
@@ -76,12 +75,11 @@ final class ResetCreditsTests: XCTestCase {
         XCTAssertTrue(snapshot.expiryGroups[0].isExpired(at: Date(timeIntervalSince1970: 200)))
         XCTAssertFalse(snapshot.expiryGroups[1].isExpired(at: Date(timeIntervalSince1970: 200)))
         XCTAssertEqual(snapshot.availableCount, 2)
-        XCTAssertEqual(snapshot.fetchedAt, now)
     }
 
     func testNetworkSnapshotKeepsCreditsWithoutQuotaWindows() throws {
         let value = try JSONValue.decode(Data(#"{"rateLimitsByLimitId":{},"rateLimitResetCredits":{"availableCount":1,"credits":[{"status":"available","expiresAt":200}]}}"#.utf8))
-        let snapshot = QuotaSnapshot.parse(value, at: now)
+        let snapshot = QuotaSnapshot.parse(value)
         XCTAssertTrue(snapshot.windows.isEmpty)
         XCTAssertEqual(snapshot.resetCredits?.availableCount, 1)
         var state = QuotaDisplayState()
@@ -94,13 +92,13 @@ final class ResetCreditsTests: XCTestCase {
         XCTAssertNil(state.resetCredits)
         let account = AccountSnapshot(json: .object(["type": .string("chatgpt"), "email": .string("fixture@example.invalid")]))
         let credits = try parse(#"{"availableCount":1,"credits":[{"status":"available","expiresAt":200}]}"#)
-        let network = QuotaSnapshot(windows: [], fetchedAt: now, accountID: nil, resetCredits: credits)
+        let network = QuotaSnapshot(windows: [], accountID: nil, resetCredits: credits)
         state.apply(QuotaRefresh(account: account, snapshot: network))
         XCTAssertEqual(state.snapshot, network)
         XCTAssertEqual(state.resetCredits, credits)
         state.apply(QuotaRefresh(account: account, error: .timeout))
         XCTAssertEqual(state.resetCredits, credits)
-        state.apply(QuotaRefresh(account: account, snapshot: QuotaSnapshot.parse(.object([:]), at: now)))
+        state.apply(QuotaRefresh(account: account, snapshot: QuotaSnapshot.parse(.object([:]))))
         XCTAssertNotNil(state.resetCredits)
         XCTAssertNil(state.resetCredits?.availableCount)
         XCTAssertTrue(state.resetCredits?.credits.isEmpty == true)
@@ -112,7 +110,7 @@ final class ResetCreditsTests: XCTestCase {
         let second = AccountSnapshot(json: .object(["type": .string("chatgpt")]), accountID: "second")
         for explicitInvalidation in [true, false] {
             var state = QuotaDisplayState()
-            state.apply(QuotaRefresh(account: first, snapshot: QuotaSnapshot(windows: [], fetchedAt: now,
+            state.apply(QuotaRefresh(account: first, snapshot: QuotaSnapshot(windows: [],
                 accountID: "first", resetCredits: credits)))
             if explicitInvalidation { state.invalidateAccount() }
             else { state.apply(QuotaRefresh(account: second, error: .timeout)) }

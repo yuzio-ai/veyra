@@ -63,12 +63,12 @@ final class LocalizationTests: XCTestCase {
         for language in ["en", "zh-Hans"] {
             L10n.$languageOverride.withValue(language) {
                 for count: Int64 in [0, 1, 2, 21] {
-                    let snapshot = ResetCreditsSnapshot(availableCount: count, credits: [], fetchedAt: now, hasIncompleteDetails: false)
+                    let snapshot = ResetCreditsSnapshot(availableCount: count, credits: [], hasIncompleteDetails: false)
                     let english = count == 1 ? "1 reset" : "\(count) resets"
                     XCTAssertEqual(snapshot.totalLabel(at: now), language == "en" ? english : "\(count) 次")
                 }
                 let expired = ResetCreditsSnapshot(availableCount: 2, credits: [.init(expiresAt: now)],
-                                                   fetchedAt: now, hasIncompleteDetails: false)
+                                                   hasIncompleteDetails: false)
                 XCTAssertEqual(expired.totalLabel(at: now), language == "en" ? "Sync needed" : "待校准")
             }
         }

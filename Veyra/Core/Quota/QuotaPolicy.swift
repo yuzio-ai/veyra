@@ -3,12 +3,10 @@ import Foundation
 /// Extract only bounded, structured transport metadata; never retain backend message/data.
 struct QuotaFailureDetails: Error, Equatable, Sendable {
     let category: QuotaFailure
-    let rpcCode: Int64?
     let httpStatus: Int?
     let retryAfter: TimeInterval?
 
     init(rpcError: JSONValue) {
-        rpcCode = rpcError["code"].integer
         let rawStatus = rpcError["data"]["status"].integer ?? rpcError["data"]["statusCode"].integer
             ?? rpcError["data"]["httpStatus"].integer ?? rpcError["data"]["http_status"].integer
         httpStatus = rawStatus.flatMap { (100...599).contains($0) ? Int($0) : nil }

@@ -313,7 +313,7 @@ final class CoreTests: XCTestCase {
         XCTAssertEqual(second.snapshot?.menuWindow?.remainingPercent, 75)
         XCTAssertEqual(first.snapshot?.resetCredits?.availableCount, 2)
         XCTAssertEqual(second.snapshot?.resetCredits?.expiryGroups.map(\.count), [2])
-        XCTAssertEqual(first.account?.identity, "fixture-account")
+        XCTAssertEqual(first.account?.accountID, "fixture-account")
         let messages = try String(contentsOf: home.appendingPathComponent("requests"), encoding: .utf8)
             .split(separator: "\n").map { try json(String($0)) }
         XCTAssertEqual(messages.first?["params"]["clientInfo"]["version"].string, "9.8.7-fixture")

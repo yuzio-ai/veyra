@@ -4,7 +4,7 @@ import Foundation
 private actor MonitorFixture {
     var localReads = 0
     var networkReads = 0
-    var networkResult = QuotaRefresh(snapshot: QuotaSnapshot(windows: [], fetchedAt: Date(timeIntervalSince1970: 200), accountID: "fixture"), didRequestQuota: true)
+    var networkResult = QuotaRefresh(snapshot: QuotaSnapshot(windows: [], accountID: "fixture"), didRequestQuota: true)
     var networkGate: CheckedContinuation<Void, Never>?
     var gateWaiters: [CheckedContinuation<Void, Never>] = []
     var holdNetwork = false
@@ -72,7 +72,7 @@ final class MonitorStoreTests: XCTestCase {
         let window = QuotaWindow(id: "codex:primary", bucketID: "codex", bucketName: "Codex", isPrimary: true,
                                  usedPercent: 20, durationMinutes: 300, resetsAt: nil)
         return QuotaRefresh(account: account, snapshot: QuotaSnapshot(windows: [window],
-                            fetchedAt: Date(timeIntervalSince1970: 200), accountID: "account-a"), didRequestQuota: true)
+                            accountID: "account-a"), didRequestQuota: true)
     }
     func testMenuSeparatesIconFromWarningsAndReadTimestamp() {
         let suite = "veyra-menu-test-\(UUID().uuidString)"
@@ -100,14 +100,14 @@ final class MonitorStoreTests: XCTestCase {
                                      now: { now }, defaults: defaults(home: folder.home))
             await store.refreshAll()
             await store.calibrateQuota()
-            XCTAssertEqual(store.quota.account?.identity, "account-a")
+            XCTAssertEqual(store.quota.account?.accountID, "account-a")
             try Data("changed auth fixture".utf8).write(to: folder.home.appendingPathComponent("auth.json"), options: .atomic)
             await fixture.setNetwork(QuotaRefresh(error: failure))
             now = now.addingTimeInterval(61)
             await store.calibrateQuota()
             XCTAssertNil(store.quota.account)
             XCTAssertNil(store.quota.snapshot)
-            XCTAssertEqual(store.quota.error, failure.message)
+            XCTAssertEqual(store.quota.error, failure)
             await store.refreshAll()
             XCTAssertNil(store.quota.account)
             XCTAssertNil(store.quota.snapshot)
@@ -128,7 +128,7 @@ final class MonitorStoreTests: XCTestCase {
         await store.calibrateQuota()
         XCTAssertEqual(store.quota.account, verified.account)
         XCTAssertEqual(store.quota.snapshot, verified.snapshot)
-        XCTAssertEqual(store.quota.error, QuotaFailure.timeout.message)
+        XCTAssertEqual(store.quota.error, .timeout)
     }
 
     func testDualQuotaLabelsCacheAndSuccessfulWindowRemoval() async throws {
@@ -215,7 +215,8 @@ final class MonitorStoreTests: XCTestCase {
             await fixture.release(); await request.value
             XCTAssertNil(store.quota.account)
             XCTAssertNil(store.quota.snapshot)
-            XCTAssertEqual(store.quota.error, L10n.text("Your sign-in has changed. Sync quota again."))
+            XCTAssertEqual(store.quota.error, .signInChanged)
+            XCTAssertEqual(store.quota.error?.message, L10n.text("Your sign-in has changed. Sync quota again."))
             XCTAssertEqual(store.nextCalibrationAt, now.addingTimeInterval(60))
             XCTAssertFalse(store.quotaBusy)
             store.stop()
@@ -399,7 +400,7 @@ final class MonitorStoreTests: XCTestCase {
         await store.refreshAll()
         for count: Int64 in [3, 2] {
             let credits = ResetCreditsSnapshot(availableCount: count, credits: [],
-                                              fetchedAt: Date(timeIntervalSince1970: 200), hasIncompleteDetails: true)
+                                              hasIncompleteDetails: true)
             var result = verifiedQuota
             result.snapshot?.resetCredits = credits
             await fixture.setNetwork(result)
@@ -413,7 +414,7 @@ final class MonitorStoreTests: XCTestCase {
         await fixture.setNetwork(QuotaRefresh(error: .timeout))
         await store.calibrateQuota()
         XCTAssertEqual(store.quota.resetCredits?.availableCount, 2)
-        XCTAssertEqual(store.quota.error, QuotaFailure.timeout.message)
+        XCTAssertEqual(store.quota.error, .timeout)
         store.saveSettings(home: folder.home.path, executable: "/fixture/codex")
         XCTAssertNil(store.quota.resetCredits)
         store.stop()
@@ -630,7 +631,7 @@ extension MonitorStoreTests {
         await old.setNetwork(verifiedQuota)
         var newResult = verifiedQuota
         newResult.snapshot = QuotaSnapshot(windows: [QuotaWindow(id: "codex:primary", bucketID: "codex", bucketName: "Codex",
-            isPrimary: true, usedPercent: 60, durationMinutes: 300, resetsAt: nil)], fetchedAt: .now, accountID: "new-account")
+            isPrimary: true, usedPercent: 60, durationMinutes: 300, resetsAt: nil)], accountID: "new-account")
         await current.setNetwork(newResult)
         let oldURL = oldHome.home
         let store = MonitorStore(readLocal: { _ in await current.read() }, fetchQuota: { location in await (location.home.path == oldURL.path ? old : current).network() },

@@ -141,7 +141,7 @@ Debug 构建保留只读命令行诊断模式（Release 构建在初始化 `NSAp
 - 额度窗口、缓存、`AccountSnapshot` 套餐显示名称（[套餐显示名称映射](plan-display-names.md)）与重置次数解析；
 - 单次扫描历史读取器 `TaskDetailReader`（API 参考费用、并行工具耗时与首 Token 延时、增量读取、文件替换与截断）；
 - 本地任务读取、父子任务家族、状态合并、进程证据、只读 SQLite；
-- 单次调用 `AppServerClient` 的 RPC 握手、断管重连、超时与隐私边界；
+- 单次调用 `AppServerClient` 的 RPC 握手、断管错误分类与下一次请求恢复、超时与隐私边界；
 - `CodexSettingsStore` 路径校验与并发版本控制、`ShortcutStore`、`UpdateStore`、面板与设置窗口尺寸及双语本地化一致性；
 - 隔离诊断与启动前拒绝测试（验证已移除命令和 Release `--diagnose` 均以退出码 `64` 退出、无输出且不启动界面）。
 

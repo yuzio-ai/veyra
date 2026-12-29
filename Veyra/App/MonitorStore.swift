@@ -168,7 +168,7 @@ final class MonitorStore {
                 var next = self.quota
                 if currentAuth != initialAuth {
                     next.invalidateAccount()
-                    next.error = L10n.text("Your sign-in has changed. Sync quota again.")
+                    next.error = .signInChanged
                 } else { next.apply(result) }
                 if next != self.quota { self.quota = next }
             }

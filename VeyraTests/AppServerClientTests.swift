@@ -3,8 +3,6 @@ import Foundation
 import Darwin
 
 final class AppServerClientTests: XCTestCase {
-    // Allow cold subprocess launch under testmanagerd; timeout behavior has a
-    // separate short-deadline regression in CoreTests.
     private func home() throws -> URL {
         let url = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
@@ -33,6 +31,7 @@ final class AppServerClientTests: XCTestCase {
         return CodexLocation(home: home, executable: executable)
     }
 
+    // Allow cold subprocess launch. CoreTests covers short timeouts.
     func testClosedInputDuringHandshakeOrLaterReadRecoversOnSameClient() async throws {
         for phase in ["initialize", "account/read"] {
             let home = try home()
@@ -60,10 +59,10 @@ final class AppServerClientTests: XCTestCase {
             let broken = await client.fetch(location: location)
             XCTAssertEqual(broken.error, .disconnected, phase)
             display.apply(broken)
-            XCTAssertEqual(display.error, QuotaFailure.disconnected.message)
+            XCTAssertEqual(display.error, .disconnected)
             if phase == "account/read" {
                 XCTAssertEqual(display.snapshot?.menuWindow?.remainingPercent, 75)
-                XCTAssertEqual(display.account?.identity, "fixture-account")
+                XCTAssertEqual(display.account?.accountID, "fixture-account")
             }
             let recovered = await client.fetch(location: location)
             XCTAssertNil(recovered.error, phase)
@@ -86,9 +85,9 @@ final class AppServerClientTests: XCTestCase {
         XCTAssertEqual(result.error, .rpcFailed)
         var display = QuotaDisplayState()
         display.apply(result)
-        XCTAssertEqual(display.error, QuotaFailure.rpcFailed.message)
+        XCTAssertEqual(display.error, .rpcFailed)
         for secret in ["private@example.invalid", "TEST_SECRET", "/private/account/path", "DATA_SECRET"] {
-            XCTAssertFalse(display.error?.contains(secret) == true)
+            XCTAssertFalse(display.error?.message.contains(secret) == true)
             XCTAssertFalse(result.error?.localizedDescription.contains(secret) == true)
         }
     }
@@ -179,7 +178,8 @@ final class AppServerClientTests: XCTestCase {
         XCTAssertEqual(failure, .unknown)
         var display = QuotaDisplayState()
         display.apply(QuotaRefresh(error: failure))
-        XCTAssertEqual(display.error, L10n.text("An unknown error occurred while reading quotas. Try syncing again later."))
+        XCTAssertEqual(display.error, .unknown)
+        XCTAssertEqual(display.error?.message, L10n.text("An unknown error occurred while reading quotas. Try syncing again later."))
         XCTAssertEqual(QuotaFailure.classify(QuotaFailure.timeout), .timeout)
     }
 }

@@ -7,16 +7,14 @@ enum TaskSourceReadState: Sendable, Equatable {
 
 enum LocalTaskReadFailure: Error { case databaseMissing, homeMissing }
 
-
 struct AccountSnapshot: Equatable, Sendable {
-    let identity: String
     let accountID: String?
     let email: String?
     let plan: String?
     let authType: String
 
     var planDisplayName: String? {
-        // Display only: preserve the API tier for identity and account matching.
+        // Display only: preserve the raw API tier for account matching.
         // Verified mappings and source version: docs/plan-display-names.md.
         guard let value = plan?.trimmingCharacters(in: .whitespacesAndNewlines), !value.isEmpty else { return nil }
         switch value.lowercased() {
@@ -39,7 +37,6 @@ struct AccountSnapshot: Equatable, Sendable {
         plan = json["planType"].string
         authType = json["type"].string ?? "unknown"
         self.accountID = accountID ?? json["accountId"].string
-        identity = self.accountID ?? "\(authType):\(email ?? "unknown"):\(plan ?? "")"
     }
 
     func matches(_ other: AccountSnapshot) -> Bool {
@@ -80,7 +77,6 @@ struct QuotaWindow: Identifiable, Equatable, Sendable {
 
 struct QuotaSnapshot: Equatable, Sendable {
     let windows: [QuotaWindow]
-    let fetchedAt: Date
     let accountID: String?
     var resetCredits: ResetCreditsSnapshot?
     var menuWindow: QuotaWindow? {
@@ -98,7 +94,7 @@ struct QuotaSnapshot: Equatable, Sendable {
         }.prefix(2))
     }
 
-    static func parse(_ value: JSONValue, at date: Date = Date()) -> QuotaSnapshot {
+    static func parse(_ value: JSONValue) -> QuotaSnapshot {
         var windows: [QuotaWindow] = []
         // An explicitly empty multi-bucket response is authoritative.
         let buckets: [(String, JSONValue)]
@@ -123,13 +119,13 @@ struct QuotaSnapshot: Equatable, Sendable {
                 ))
             }
         }
-        return QuotaSnapshot(windows: windows, fetchedAt: date, accountID: value["accountId"].string,
-                             resetCredits: ResetCreditsSnapshot.parse(value["rateLimitResetCredits"], at: date))
+        return QuotaSnapshot(windows: windows, accountID: value["accountId"].string,
+                             resetCredits: ResetCreditsSnapshot.parse(value["rateLimitResetCredits"]))
     }
 }
 
 /// Only fixed, safe messages cross the RPC boundary into the UI or diagnostics.
-enum QuotaFailure: String, Error, LocalizedError, Sendable, CaseIterable {
+enum QuotaFailure: String, LocalizedError, Sendable {
     case missingExecutable = "missing_executable"
     case missingHome = "missing_home"
     case launchFailed = "launch_failed"
@@ -140,6 +136,7 @@ enum QuotaFailure: String, Error, LocalizedError, Sendable, CaseIterable {
     case rateLimited = "rate_limited"
     case unauthorized
     case serviceUnavailable = "service_unavailable"
+    case signInChanged = "sign_in_changed"
     case notLoggedIn = "not_logged_in"
     case unsupportedAuthentication = "unsupported_authentication"
     case noQuotaWindows = "no_quota_windows"
@@ -147,7 +144,8 @@ enum QuotaFailure: String, Error, LocalizedError, Sendable, CaseIterable {
 
     var message: String {
         switch self {
-        case .missingExecutable: L10n.missingCodexExecutable()
+        case .missingExecutable:
+            L10n.text("Codex executable not found. Run which codex in Terminal to find the path, then specify it in Settings.")
         case .missingHome: L10n.text("Codex data directory does not exist. Check Settings.")
         case .launchFailed: L10n.text("Unable to start Codex. Check the executable and data directory.")
         case .disconnected: L10n.text("Codex disconnected. Try syncing quota again later.")
@@ -157,6 +155,7 @@ enum QuotaFailure: String, Error, LocalizedError, Sendable, CaseIterable {
         case .rateLimited: L10n.text("Quota requests are rate-limited. Wait for the cooldown to end before syncing again.")
         case .unauthorized: L10n.text("Quota request unauthorized. Check your Codex sign-in.")
         case .serviceUnavailable: L10n.text("Quota service unavailable. Try syncing quota again later.")
+        case .signInChanged: L10n.text("Your sign-in has changed. Sync quota again.")
         case .notLoggedIn: L10n.text("Sign in to Codex Desktop or the CLI first.")
         case .unsupportedAuthentication: L10n.text("This sign-in method does not provide ChatGPT subscription quotas.")
         case .noQuotaWindows: L10n.text("No quota windows are currently available for this account.")
@@ -180,15 +179,14 @@ struct QuotaRefresh: Sendable {
 }
 
 struct QuotaDisplayState: Equatable, Sendable {
-    var account: AccountSnapshot?
-    var snapshot: QuotaSnapshot?
-    var error: String?
     private var networkAccount: AccountSnapshot?
+    var account: AccountSnapshot? { snapshot == nil ? nil : networkAccount }
+    var snapshot: QuotaSnapshot?
+    var error: QuotaFailure?
     var resetCredits: ResetCreditsSnapshot? { snapshot?.resetCredits }
 
     mutating func invalidateAccount() {
         networkAccount = nil
-        account = nil
         snapshot = nil
     }
     mutating func apply(_ result: QuotaRefresh) {
@@ -204,8 +202,7 @@ struct QuotaDisplayState: Equatable, Sendable {
             }
         }
         if let newSnapshot = result.snapshot { snapshot = newSnapshot }
-        account = snapshot == nil ? nil : networkAccount
-        error = result.error?.message
+        error = result.error
     }
 }
 

@@ -1,6 +1,6 @@
 import Foundation
 
-/// Account-wide network data; local quota events do not contain reset credits.
+/// Account-wide reset credits from the quota response.
 struct ResetCreditsSnapshot: Equatable, Sendable {
     struct Credit: Equatable, Sendable {
         let expiresAt: Date?
@@ -16,7 +16,6 @@ struct ResetCreditsSnapshot: Equatable, Sendable {
 
     let availableCount: Int64?
     let credits: [Credit]
-    let fetchedAt: Date
     let hasIncompleteDetails: Bool
 
     var expiryGroups: [ExpiryGroup] {
@@ -38,7 +37,7 @@ struct ResetCreditsSnapshot: Equatable, Sendable {
         return availableCount.map(L10n.resetCount) ?? "—"
     }
 
-    static func parse(_ value: JSONValue, at date: Date) -> ResetCreditsSnapshot {
+    static func parse(_ value: JSONValue) -> ResetCreditsSnapshot {
         func nonnegativeInteger(_ value: JSONValue) -> Int64? {
             guard let number = value.double, number >= 0, number.rounded(.towardZero) == number else { return nil }
             return value.integer
@@ -63,7 +62,7 @@ struct ResetCreditsSnapshot: Equatable, Sendable {
             return Credit(expiresAt: expiry)
         }
         if let count, count != Int64(credits.count) { incomplete = true }
-        return ResetCreditsSnapshot(availableCount: count, credits: credits, fetchedAt: date,
+        return ResetCreditsSnapshot(availableCount: count, credits: credits,
                                     hasIncompleteDetails: incomplete)
     }
 }
