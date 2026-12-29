@@ -44,7 +44,7 @@
       }
     },
     "Task data status" : {
-      "comment" : "Title of the explanation listing task monitoring problems by source.",
+      "comment" : "Title of the explanation listing local task monitoring problems.",
       "extractionState" : "manual",
       "localizations" : {
         "en" : {
@@ -3025,23 +3025,6 @@
         }
       }
     },
-    "The Codex database is busy. Retrying automatically shortly." : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "The Codex database is busy. Retrying automatically shortly."
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Codex 数据库正忙，稍后将自动重试。"
-          }
-        }
-      }
-    },
     "The source total differs from the sum of the details." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -3072,23 +3055,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "记录尚未结束，但无法确认仍有进程运行。不会计入顶部运行数。"
-          }
-        }
-      }
-    },
-    "This Codex database version is not supported." : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "This Codex database version is not supported."
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Codex 数据库版本暂不兼容。"
           }
         }
       }
@@ -3263,23 +3229,6 @@
         }
       }
     },
-    "Unable to check for Codex database updates." : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Unable to check for Codex database updates."
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "无法检查 Codex 数据库更新。"
-          }
-        }
-      }
-    },
     "Unable to check for updates right now" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -3344,40 +3293,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "额度读取失败，请检查 Codex 登录与网络连接后重试。"
-          }
-        }
-      }
-    },
-    "Unable to read the Codex database." : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Unable to read the Codex database."
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "无法读取 Codex 数据库。"
-          }
-        }
-      }
-    },
-    "Unable to read the Codex database. Check the data directory and file permissions." : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Unable to read the Codex database. Check the data directory and file permissions."
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "无法读取 Codex 数据库，请检查数据目录和文件权限。"
           }
         }
       }
@@ -3635,23 +3550,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "状态未知"
-          }
-        }
-      }
-    },
-    "Unsupported Codex database schema. Update Veyra or check the data directory." : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Unsupported Codex database schema. Update Veyra or check the data directory."
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Codex 数据库结构暂不兼容，请更新应用或检查数据目录。"
           }
         }
       }

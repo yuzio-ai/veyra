@@ -428,7 +428,7 @@ final class MonitorStoreTests: XCTestCase {
     func testCodexFailureMarksCachedTasksUncertainAndRecoveryRestoresRunning() async throws {
         let folder = try SQLiteFixture(), fixture = MonitorFixture(), fail = Flag()
         let store = MonitorStore(readLocal: { _ in
-            if await fail.get() { throw MonitorFailure("fixture") }
+            if await fail.get() { throw SQLiteReadFailure.step }
             return TaskReadResult(tasks: [Self.codexTask()], fetchedAt: .now, warning: nil)
         }, fetchQuota: { _ in await fixture.network() }, defaults: defaults(home: folder.home))
         await store.refreshAll()

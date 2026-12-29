@@ -36,12 +36,5 @@ enum JSONValue: Codable, Equatable, Sendable {
         guard let v = double, v >= Double(Int64.min), v < Double(Int64.max) else { return nil }
         return Int64(v)
     }
-    var bool: Bool? { if case .bool(let v) = self { v } else { nil } }
     static func decode(_ data: Data) throws -> JSONValue { try JSONDecoder().decode(Self.self, from: data) }
-}
-
-struct MonitorFailure: LocalizedError, Sendable {
-    let message: String
-    var errorDescription: String? { message }
-    init(_ message: String) { self.message = message }
 }

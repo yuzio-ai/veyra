@@ -299,7 +299,7 @@ actor LocalTaskReader {
     private static func readMetadata(_ db: SQLiteReader) throws -> ThreadMetadataSnapshot {
         let columns = try db.columns(in: "threads")
         guard columns.contains("id"), columns.contains("rollout_path") else {
-            throw MonitorFailure(L10n.text("This Codex database version is not supported."))
+            throw SQLiteReadFailure.unsupportedSchema
         }
         let optional = ["title", "name", "model", "source", "updated_at", "tokens_used", "archived", "agent_path", "agent_nickname", "agent_role", "cwd", "project_id", "originator"]
             .map { columns.contains($0) ? $0 : "NULL AS \($0)" }

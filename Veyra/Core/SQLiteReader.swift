@@ -1,6 +1,10 @@
 import Foundation
 import SQLite3
 
+enum SQLiteReadFailure: Error {
+    case open, prepare, step, version, unsupportedSchema
+}
+
 /// Opens existing databases read-only; never creates files or performs migrations.
 final class SQLiteReader {
     private var db: OpaquePointer?
@@ -10,7 +14,7 @@ final class SQLiteReader {
         guard sqlite3_open_v2(url.path, &db, SQLITE_OPEN_READONLY | SQLITE_OPEN_NOMUTEX, nil) == SQLITE_OK else {
             if let db { sqlite3_close(db) }
             db = nil
-            throw MonitorFailure(L10n.text("Unable to read the Codex database. Check the data directory and file permissions."))
+            throw SQLiteReadFailure.open
         }
         sqlite3_busy_timeout(db, 250)
     }
@@ -19,14 +23,14 @@ final class SQLiteReader {
     func rows(_ sql: String) throws -> [[String: String]] {
         var statement: OpaquePointer?
         guard sqlite3_prepare_v2(db, sql, -1, &statement, nil) == SQLITE_OK else {
-            throw MonitorFailure(L10n.text("Unsupported Codex database schema. Update Veyra or check the data directory."))
+            throw SQLiteReadFailure.prepare
         }
         defer { sqlite3_finalize(statement) }
         var rows: [[String: String]] = []
         while true {
             let status = sqlite3_step(statement)
             if status == SQLITE_DONE { return rows }
-            guard status == SQLITE_ROW else { throw MonitorFailure(L10n.text("The Codex database is busy. Retrying automatically shortly.")) }
+            guard status == SQLITE_ROW else { throw SQLiteReadFailure.step }
             var row: [String: String] = [:]
             for column in 0..<sqlite3_column_count(statement) {
                 guard sqlite3_column_type(statement, column) != SQLITE_NULL,
@@ -47,7 +51,7 @@ final class SQLiteReader {
     func version(_ name: String) throws -> Int64 {
         guard ["data_version", "schema_version"].contains(name),
               let raw = try rows("PRAGMA \(name)").first?[name], let value = Int64(raw) else {
-            throw MonitorFailure(L10n.text("Unable to check for Codex database updates."))
+            throw SQLiteReadFailure.version
         }
         return value
     }
@@ -105,8 +109,8 @@ final class SQLiteReadCache<Value> {
         let attrs = try FileManager.default.attributesOfItem(atPath: url.path)
         let stamp = "\(url.path):\(attrs[.systemNumber] ?? 0):\(attrs[.systemFileNumber] ?? 0)"
         if identity != stamp { reset(); identity = stamp }
-        if reader == nil { reader = try SQLiteReader(url: url) }
-        guard let reader else { throw MonitorFailure(L10n.text("Unable to read the Codex database.")) }
+        let reader = try self.reader ?? SQLiteReader(url: url)
+        self.reader = reader
         let currentData = try reader.version("data_version")
         let currentSchema = try reader.version("schema_version")
         if dataVersion == currentData, schemaVersion == currentSchema, let value { return (value, false) }

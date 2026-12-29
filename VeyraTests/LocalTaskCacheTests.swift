@@ -3,6 +3,10 @@ import Foundation
 import SQLite3
 
 final class SQLiteFixture {
+    private enum Failure: Error {
+        case open, execute(String)
+    }
+
     let home: URL
     private var handles: [String: OpaquePointer] = [:]
     init() throws {
@@ -17,10 +21,10 @@ final class SQLiteFixture {
         if handles[database] == nil {
             var pointer: OpaquePointer?
             guard sqlite3_open(home.appendingPathComponent(database + ".sqlite").path, &pointer) == SQLITE_OK,
-                  let pointer else { throw MonitorFailure("fixture open") }
+                  let pointer else { throw Failure.open }
             handles[database] = pointer
         }
-        guard sqlite3_exec(handles[database], sql, nil, nil, nil) == SQLITE_OK else { throw MonitorFailure("fixture SQL: \(sql)") }
+        guard sqlite3_exec(handles[database], sql, nil, nil, nil) == SQLITE_OK else { throw Failure.execute(sql) }
     }
     func threads() throws {
         try execute("PRAGMA journal_mode=WAL; CREATE TABLE threads(id TEXT PRIMARY KEY, rollout_path TEXT, title TEXT, source TEXT, model TEXT, updated_at INTEGER, archived INTEGER)")
@@ -319,11 +323,28 @@ final class LocalTaskCacheTests: XCTestCase {
         XCTAssertTrue(next.queried)
         XCTAssertEqual(next.value, "3")
         try fixture.execute("UPDATE sample SET value=4")
-        XCTAssertThrowsError(try cache.load(url: url) { _ -> String in throw MonitorFailure("temporary failure") })
+        XCTAssertThrowsError(try cache.load(url: url) { _ -> String in throw SQLiteReadFailure.step })
         XCTAssertEqual(try cache.load(url: url, query: query).value, "4")
         try fixture.execute("ALTER TABLE sample ADD COLUMN extra TEXT")
         XCTAssertTrue(try cache.load(url: url, query: query).queried)
     }
+    func testOpenIsReadOnlyAndFailedQueryDoesNotPopulateCache() throws {
+        let fixture = try SQLiteFixture()
+        let url = fixture.home.appendingPathComponent("state_5.sqlite")
+        XCTAssertThrowsError(try SQLiteReader(url: url)) { error in
+            XCTAssertEqual(error as? SQLiteReadFailure, .open)
+        }
+        XCTAssertFalse(FileManager.default.fileExists(atPath: url.path))
+        try fixture.execute("CREATE TABLE sample(value INTEGER)")
+        let cache = SQLiteReadCache<Int>()
+        XCTAssertThrowsError(try cache.load(url: url) { try $0.rows("SELECT * FROM missing").count }) { error in
+            XCTAssertEqual(error as? SQLiteReadFailure, .prepare)
+        }
+        let recovered = try cache.load(url: url) { try $0.rows("SELECT * FROM sample").count }
+        XCTAssertTrue(recovered.queried)
+        XCTAssertEqual(recovered.value, 0)
+    }
+
     func testAtomicDatabaseReplacementReconnects() throws {
         let first = try SQLiteFixture(), second = try SQLiteFixture()
         try first.execute("CREATE TABLE sample(value INTEGER); INSERT INTO sample VALUES(1)")
@@ -970,7 +991,7 @@ final class LocalTaskCacheTests: XCTestCase {
         do {
             _ = try await pending.value
             XCTFail("Missing threads table must fail")
-        } catch is MonitorFailure {}
+        } catch SQLiteReadFailure.unsupportedSchema {}
         let completed = await gate.completed
         XCTAssertEqual(completed, 1)
         try fixture.threads()

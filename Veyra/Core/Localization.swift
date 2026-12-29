@@ -26,10 +26,8 @@ enum L10n {
     }
 }
 
-enum TaskReadWarning: String, Sendable, CaseIterable {
-    case processUnverified = "process_unverified"
-    case historyUnavailable = "history_unavailable"
-    case sessionUnreadable = "session_unreadable"
+enum TaskReadWarning: Sendable, Equatable {
+    case processUnverified, historyUnavailable, sessionUnreadable
 
     var message: String {
         switch self {
