@@ -13,13 +13,13 @@
 
 完整命令与隔离规则见[开发文档](development.zh-CN.md#codex-固定验证入口)。局部测试保留独立范围，不能代替完整验证。`SKIP` 表示复用原成功证据。
 
-本轮[监控与历史读取精简验收](history/monitor-simplification-2026-12-16.md)记录了分组、缓存、增量读取及小样本波动的复测结果。
+2026-12-16 的[监控与历史读取精简验收](history/monitor-simplification-2026-12-16.md)记录了分组、缓存、增量读取及小样本波动的复测结果。
 
 ## 界面与历史记录
 
 - 从本次入口输出的 `build/local-verification/<run>/result.json` 确认范围与结果；真实界面（浅色、深色、减少透明度、增加对比度、滚动、键盘导航及 VoiceOver）在运行 Release 应用时人工核对。
 - 历史设计图、旧 `build/previews*` 目录和旧验证记录只对应当时快照。布局位图与合成事件不能证明系统玻璃合成、硬件输入或 VoiceOver 人工验收。
-- 任务卡片的当前信息层级见[设计记录](design/task-card-hierarchy/README.md)；紧凑布局的前后截图、高度与验证边界见[本轮记录](design/task-card-hierarchy/compact-layout-validation.md)。早期任务明细设计仅作历史追溯。
+- 当前任务卡片行为见[使用指南](user-guide.zh-CN.md#任务与-token)。[任务卡片设计](design/task-card-hierarchy/README.md)、[紧凑布局验收](design/task-card-hierarchy/compact-layout-validation.md)和[设置窗口设计](design/settings-window/README.md)保留当时的设计与证据。内建预览和交互夹具已移除，旧命令仅供追溯。
 - API 参考费用的中英文菜单预览、十二组原生窗口外观、焦点与长列表滚动证据见[费用详情验收记录](history/api-cost-native-acceptance-2026-11-01.md)。系统玻璃合成及硬件输入、VoiceOver 人工验收仍与自动检查分别记录。
 - 后续[屏幕与输入补验](history/api-cost-screen-input-acceptance-2026-11-01.md)记录中文六种外观的直接屏幕观察与合成输入；用户已确认实体键鼠的收起／展开、底部滚动、Escape 关闭及焦点返回三项全部通过。声音审查按用户要求跳过。
 

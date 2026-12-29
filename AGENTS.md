@@ -33,7 +33,7 @@ Use four-space indentation and same-line opening braces. Use `UpperCamelCase` fo
 
 Use `XCTestCase`, `*Tests.swift` filenames, and descriptive `test...` methods. Add regression coverage for changed parsing, caching, process detection, or sizing behavior. Use temporary fixtures and fake subprocesses rather than live account data. No numeric coverage threshold is configured.
 
-For UI changes, check the real menu in light/dark modes, reduced transparency, increased contrast, and overflow scrolling. Layout previews alone cannot verify native glass rendering.
+For UI changes, check the real menu in light/dark modes, reduced transparency, increased contrast, and overflow scrolling. Static screenshots alone cannot verify native rendering or interaction.
 
 ## Commit & Pull Request Guidelines
 
