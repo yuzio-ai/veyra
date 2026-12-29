@@ -322,11 +322,10 @@ private struct NativePathField: NSViewRepresentable {
 
 @MainActor
 enum SettingsWindow {
-    static let autosaveName = "veyra.settings"
+    private static let autosaveName = "veyra.settings"
 
-    static func make<Content: View>(hosting: NSHostingView<Content>,
-                                    contentSize: NSSize = SettingsWindowGeometry.defaultContentSize,
-                                    autosaveName: NSWindow.FrameAutosaveName? = nil) -> NSWindow {
+    static func make<Content: View>(hosting: NSHostingView<Content>) -> NSWindow {
+        let contentSize = SettingsWindowGeometry.defaultContentSize
         // Keep SwiftUI out of the window's automatic minimum/maximum-size ownership.
         hosting.sizingOptions = []
         let window = SettingsHostWindow(contentRect: NSRect(origin: .zero, size: contentSize),
@@ -342,12 +341,12 @@ enum SettingsWindow {
         hosting.autoresizingMask = [.width, .height]
         container.addSubview(hosting)
         window.contentView = container
-        let restored = autosaveName.map { window.setFrameUsingName($0) } ?? false
+        let restored = window.setFrameUsingName(autosaveName)
         if !restored || !SettingsWindowGeometry.isValid(window.frame) {
             window.setContentSize(contentSize)
             window.centerOnPreferredScreen()
         }
-        if let autosaveName { window.setFrameAutosaveName(autosaveName) }
+        window.setFrameAutosaveName(autosaveName)
         window.prepareForDisplay()
         return window
     }

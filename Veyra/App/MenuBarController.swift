@@ -138,7 +138,7 @@ final class MenuBarController: NSObject, NSPopoverDelegate {
     /// One image captures the complete quota snapshot and task count together.
     static func statusImage(quotaWindows: [QuotaWindow], showsQuota: Bool, taskCount: String,
                             appearance: NSAppearance? = nil,
-                            highlighted: Bool = false, increasedContrast: Bool? = nil) -> NSImage {
+                            highlighted: Bool) -> NSImage {
         let imageHeight: CGFloat = 22
         let shapeHeight: CGFloat = 20
         let strokeWidth: CGFloat = 1.5
@@ -175,8 +175,8 @@ final class MenuBarController: NSObject, NSPopoverDelegate {
         let badgeX = CGFloat(values.count) * 28
         let appearanceName = drawingAppearance.bestMatch(from: [.accessibilityHighContrastAqua,
             .accessibilityHighContrastDarkAqua, .aqua, .darkAqua])
-        let highContrast = increasedContrast ?? (NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
-            || appearanceName == .accessibilityHighContrastAqua || appearanceName == .accessibilityHighContrastDarkAqua)
+        let highContrast = NSWorkspace.shared.accessibilityDisplayShouldIncreaseContrast
+            || appearanceName == .accessibilityHighContrastAqua || appearanceName == .accessibilityHighContrastDarkAqua
         let image = NSImage(size: NSSize(width: badgeX + badgeWidth, height: imageHeight), flipped: false) { _ in
             for (index, value) in values.enumerated() {
                 let originX = CGFloat(index) * 28

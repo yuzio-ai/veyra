@@ -4,31 +4,21 @@ let monitorAccent = Color(nsColor: .systemGreen)
 
 struct MonitorPanel: View {
     @Bindable var store: MonitorStore
-    var updates: UpdateStore?
-    var onSizingChange: ((PanelSizing) -> Void)?
-    var openSettings: (() -> Void)?
+    let updates: UpdateStore
+    let onSizingChange: (PanelSizing) -> Void
+    let openSettings: () -> Void
+    let infoPresenter: TaskInfoPresenter
     @State private var showUnknown = false
     @State private var expandedTaskIDs: Set<String> = []
-    @State private var infoPresenter: TaskInfoPresenter
     @State private var contentHeight: CGFloat = 1
     @State private var headerHeight: CGFloat = 0
     @State private var footerHeight: CGFloat = 0
     @State private var screen = PanelScreenMetrics(visibleHeight: 800)
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
 
-    init(store: MonitorStore, updates: UpdateStore? = nil,
-         onSizingChange: ((PanelSizing) -> Void)? = nil, openSettings: (() -> Void)? = nil,
-         infoPresenter: TaskInfoPresenter? = nil) {
-        self.store = store
-        self.updates = updates
-        self.onSizingChange = onSizingChange
-        self.openSettings = openSettings
-        _infoPresenter = State(initialValue: infoPresenter ?? TaskInfoPresenter())
-    }
-
     var body: some View {
         VStack(spacing: 0) {
-            MonitorPanelHeader(openSettings: { openSettings?() })
+            MonitorPanelHeader(openSettings: openSettings)
                 .fixedSize(horizontal: false, vertical: true)
                 .onGeometryChange(for: CGFloat.self, of: { ceil($0.size.height) }) { headerHeight = $0 }
                 .accessibilityIdentifier("monitor.header")
@@ -69,7 +59,7 @@ struct MonitorPanel: View {
             PanelWindowReader(onChange: { screen = $0 }, onVisibilityChange: { visible in
                 store.setPanelVisible(visible)
                 if visible {
-                    Task { await updates?.checkAutomatically() }
+                    Task { await updates.checkAutomatically() }
                 }
             })
                 .allowsHitTesting(false)
@@ -77,7 +67,7 @@ struct MonitorPanel: View {
         .environment(\.monitorPanelActive, store.panelVisible)
         .environment(\.taskInfoPresenter, infoPresenter)
         .foregroundStyle(.primary)
-        .onChange(of: sizing, initial: true) { _, value in onSizingChange?(value) }
+        .onChange(of: sizing, initial: true) { _, value in onSizingChange(value) }
         .onChange(of: store.tasks.map(\.id)) { _, ids in
             expandedTaskIDs.formIntersection(ids)
         }
@@ -91,7 +81,7 @@ struct MonitorPanel: View {
 
     private var footer: some View {
         VStack(spacing: 0) {
-            if let release = updates?.availableRelease {
+            if let release = updates.availableRelease {
                 HStack(spacing: 8) {
                     Text(L10n.text("New version available: \(release.version)"))
                         .font(.system(size: 11, weight: .medium)).monospacedDigit()
@@ -107,7 +97,7 @@ struct MonitorPanel: View {
 
 private struct QuotaServiceNotice: View {
     let message: String
-    let openSettings: (() -> Void)?
+    let openSettings: () -> Void
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -115,11 +105,9 @@ private struct QuotaServiceNotice: View {
             Label(message, systemImage: "exclamationmark.circle")
                 .font(.system(size: 11)).foregroundStyle(.orange)
                 .fixedSize(horizontal: false, vertical: true)
-            if let openSettings {
-                Button("Open Settings…", action: openSettings).buttonStyle(.link)
-                    .font(.system(size: 11))
-                    .accessibilityIdentifier("monitor.quotaSettings")
-            }
+            Button("Open Settings…", action: openSettings).buttonStyle(.link)
+                .font(.system(size: 11))
+                .accessibilityIdentifier("monitor.quotaSettings")
         }
         .accessibilityIdentifier("monitor.quotaServiceWarning")
     }

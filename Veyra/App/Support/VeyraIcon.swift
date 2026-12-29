@@ -1,33 +1,24 @@
 import AppKit
 import SwiftUI
 
-/// Veyra's supplied brand mark, with a template variant for the system menu bar.
 struct VeyraIcon: View {
-    var size: CGFloat = 18
-    var isTemplate = false
-
-    // The menu bar uses the NSImage's logical size, so set it before handing the
-    // image to SwiftUI instead of relying only on a resizable frame.
-    private static let original = load(isTemplate: false)
-    private static let template = load(isTemplate: true)
+    let size: CGFloat
+    private static let mark: NSImage = {
+        let size = NSSize(width: 18, height: 18)
+        let image = (NSImage(named: "VeyraMark")?.copy() as? NSImage) ?? NSImage(size: size)
+        image.size = size
+        image.isTemplate = false
+        return image
+    }()
 
     var body: some View {
-        Image(nsImage: isTemplate ? Self.template : Self.original)
-            .renderingMode(isTemplate ? .template : .original)
+        Image(nsImage: Self.mark)
+            .renderingMode(.original)
             .resizable()
             .interpolation(.high)
             .scaledToFit()
             .frame(width: size, height: size)
             .accessibilityHidden(true)
-    }
-
-    private static func load(isTemplate: Bool) -> NSImage {
-        // Copy the named image so the template flag never changes the color asset.
-        let image = (NSImage(named: "VeyraMark")?.copy() as? NSImage)
-            ?? NSImage(size: NSSize(width: 18, height: 18))
-        image.size = NSSize(width: 18, height: 18)
-        image.isTemplate = isTemplate
-        return image
     }
 }
 

@@ -57,7 +57,7 @@ final class MonitorAppDelegate: NSObject, NSApplicationDelegate {
         menuBar?.hide(restoringFocus: false)
         if settingsWindow == nil {
             let hosting = NSHostingView(rootView: MonitorSettings(store: MonitorStore.shared, updates: updates, shortcuts: shortcuts))
-            let window = SettingsWindow.make(hosting: hosting, autosaveName: SettingsWindow.autosaveName)
+            let window = SettingsWindow.make(hosting: hosting)
             settingsWindow = window
         }
         if let settingsWindow { SettingsWindow.prepareForDisplay(settingsWindow) }

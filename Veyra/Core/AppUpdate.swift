@@ -56,15 +56,6 @@ enum UpdateFailure: Error, Equatable, Sendable {
         case .rateLimited: "rate_limited"
         }
     }
-
-    var message: String {
-        switch self {
-        case .network: L10n.text("Unable to check for updates. Check your connection and try again.")
-        case .noRelease: L10n.text("No published release is available yet.")
-        case .invalidData: L10n.text("Unable to recognize the release information or app version.")
-        case .rateLimited: L10n.text("GitHub is limiting update checks. Try again after the cooldown.")
-        }
-    }
 }
 
 enum GitHubReleaseClient {

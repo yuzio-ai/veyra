@@ -95,7 +95,6 @@
         }
       }
     },
-    "%@" : {},
     "%@ · %@" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -1647,23 +1646,6 @@
         }
       }
     },
-    "GitHub is limiting update checks. Try again after the cooldown." : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "GitHub is limiting update checks. Try again after the cooldown."
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "GitHub 限制了更新检查，请在冷却结束后重试。"
-          }
-        }
-      }
-    },
     "Go to Download" : {
       "extractionState" : "manual",
       "localizations" : {
@@ -1864,23 +1846,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "暂无在线额度数据"
-          }
-        }
-      }
-    },
-    "No published release is available yet." : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "No published release is available yet."
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "目前没有可用的正式发布版本。"
           }
         }
       }
@@ -3228,23 +3193,6 @@
         }
       }
     },
-    "Unable to check for updates. Check your connection and try again." : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Unable to check for updates. Check your connection and try again."
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "无法检查更新，请检查网络连接后重试。"
-          }
-        }
-      }
-    },
     "Unable to read Codex task records. Check its data directory." : {
       "extractionState" : "manual",
       "localizations" : {
@@ -3275,23 +3223,6 @@
           "stringUnit" : {
             "state" : "translated",
             "value" : "额度读取失败，请检查 Codex 登录与网络连接后重试。"
-          }
-        }
-      }
-    },
-    "Unable to recognize the release information or app version." : {
-      "extractionState" : "manual",
-      "localizations" : {
-        "en" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "Unable to recognize the release information or app version."
-          }
-        },
-        "zh-Hans" : {
-          "stringUnit" : {
-            "state" : "translated",
-            "value" : "无法识别发布信息或应用版本。"
           }
         }
       }

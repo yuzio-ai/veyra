@@ -34,7 +34,7 @@ final class UpdateStore {
     @ObservationIgnored private var lastAttempt: Date?
     @ObservationIgnored private var rateLimitedUntil: Date?
 
-    // Disabled by default: constructing a preview or test view never opts into networking.
+    // Network access requires an explicit opt-in.
     init(currentVersion: String = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "—",
          defaults: UserDefaults? = nil, networkEnabled: Bool = false,
          now: @escaping () -> Date = Date.init,

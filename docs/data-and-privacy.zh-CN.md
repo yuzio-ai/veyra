@@ -36,7 +36,7 @@ Veyra 按根会话 ID 为整棵任务树分组。没有有效映射、项目已�
 
 ## 刷新与缓存
 
-菜单打开或存在已确认运行任务时，Veyra 每 5 秒检查一次；菜单收起且没有已确认运行任务时，每 30 秒检查一次。打开菜单、手动刷新和系统唤醒会立即检查本地数据，休眠期间暂停调度。
+菜单打开或存在已确认运行任务时，Veyra 每 5 秒检查一次；菜单收起且没有已确认运行任务时，每 30 秒检查一次。打开菜单或系统唤醒时立即检查本地数据，已有检查进行时复用该次读取。休眠期间暂停调度。面板上的手动刷新按钮只校准在线额度。
 
 只读 SQLite 连接和结果按数据库版本缓存，无变化的日志不会重复打开，但每次仍会采集新的进程证据。刷新任务列表时只发布实际发生变化的内容。Codex 路径可用性和登录状态独立检查，不读取或监听模型配置。
 
@@ -61,6 +61,6 @@ App Sandbox 保持关闭，以便只读访问用户选择的 Codex 数据目录�
 
 Codex 本地数据库和会话格式属于实现细节，Codex 升级后可能变化。读取器会检查已知列并兼容现有分页存储和旧 JSONL 格式；遇到不兼容格式时显示错误。默认查找数据目录根部最新编号的数据库，再查找其 `sqlite` 子目录；独立自定义的 `sqlite_home` 布局需要额外适配。
 
-菜单栏由 AppKit 的 `NSStatusItem` 和 `NSPopover` 管理，弹窗内容由 SwiftUI 渲染。固定操作控件使用 [Apple Liquid Glass API](https://developer.apple.com/documentation/swiftui/applying-liquid-glass-to-custom-views)，并遵循 [Apple 关于固定玻璃操作层与滚动内容层的建议](https://developer.apple.com/forums/thread/791070)。
+菜单栏由 AppKit 的 `NSStatusItem` 和 `NSPopover` 管理，弹窗内容由 SwiftUI 渲染。设置、退出和额度刷新按钮使用无边框的 AppKit `NSButton`，由应用绘制交互反馈并处理键盘操作。
 
 日常操作参见[使用指南](user-guide.zh-CN.md)，构建和验证参见[开发与手动发布](development.zh-CN.md)。
